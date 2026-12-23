@@ -163,6 +163,37 @@ pub fn walk(root: &Path) -> std::io::Result<Vec<Seen>> {
     Ok(found)
 }
 
+/// The result of a search, which does not need the library itself, so that it can take its time
+#[derive(Debug, Default)]
+pub struct Found {
+    /// Folders that are there, and what is in them
+    present: HashMap<PathBuf, Vec<Seen>>,
+    new: Vec<(PathBuf, Arc<FileInfo>)>,
+}
+
+/// Looks for files, and reads those that are new or have changed.
+pub fn look(known: &BTreeMap<PathBuf, Arc<FileInfo>>, roots: &[PathBuf], mut progress: impl FnMut(usize, usize) -> bool) -> Found {
+    let mut found = Found::default();
+    for root in roots {
+        match walk(root) {
+            Ok(seen) => {
+                found.present.insert(root.clone(), seen);
+            }
+            Err(err) => tracing::info!("{} is not there: {err}", root.display()),
+        }
+    }
+    let is_new = |seen: &&Seen| known.get(&seen.path).is_none_or(|info| info.size != seen.size || info.modified != seen.modified);
+    let new: Vec<PathBuf> = found.present.values().flatten().filter(is_new).map(|seen| seen.path.clone()).collect();
+    for (at, path) in new.iter().enumerate() {
+        if !progress(at, new.len()) {
+            break;
+        }
+        let info = media::read(path);
+        found.new.push((path.clone(), Arc::new(info)));
+    }
+    found
+}
+
 impl Library {
     #[must_use]
     pub fn load(dirs: &Dirs) -> Self {
@@ -204,35 +235,21 @@ impl Library {
 
     /// Looks through the folders and brings the list up to date. `progress` gets the number of files that were read, and
     /// how many there are to read. It returns whether to go on.
-    pub fn scan(&mut self, roots: &[PathBuf], mut progress: impl FnMut(usize, usize) -> bool) -> bool {
+    pub fn scan(&mut self, roots: &[PathBuf], progress: impl FnMut(usize, usize) -> bool) -> bool {
+        let found = look(&self.files, roots, progress);
+        self.apply(roots, found)
+    }
+
+    /// Sorts what was found into books. Returns whether anything has changed.
+    pub fn apply(&mut self, roots: &[PathBuf], found: Found) -> bool {
         let before = self.clone();
-        let mut present: HashMap<&PathBuf, Vec<Seen>> = HashMap::new();
+        self.files.extend(found.new);
         for root in roots {
-            match walk(root) {
-                Ok(found) => {
-                    // A memory card that is not mounted leaves an empty folder behind.
-                    let had = self.books.iter().any(|book| book.root == *root);
-                    if !(found.is_empty() && had && is_mount_point(root)) {
-                        present.insert(root, found);
-                    }
-                }
-                Err(err) => tracing::info!("{} is not there: {err}", root.display()),
-            }
-        }
-
-        let all: Vec<&Seen> = roots.iter().filter_map(|root| present.get(root)).flatten().collect();
-        let old = |seen: &&&Seen| self.files.get(&seen.path).is_none_or(|info| info.size != seen.size || info.modified != seen.modified);
-        let new: Vec<Seen> = all.iter().filter(old).map(|seen| (**seen).clone()).collect();
-        for (at, seen) in new.iter().enumerate() {
-            if !progress(at, new.len()) {
-                break;
-            }
-            self.files.insert(seen.path.clone(), Arc::new(media::read(&seen.path)));
-        }
-
-        for root in roots {
-            if let Some(found) = present.get(root) {
-                self.update(root, found);
+            // A memory card that is not mounted leaves an empty folder behind.
+            let had = self.books.iter().any(|book| book.root == *root);
+            let present = found.present.get(root).filter(|seen| !(seen.is_empty() && had && is_mount_point(root)));
+            if let Some(seen) = present {
+                self.update(root, seen);
             } else {
                 for book in self.books.iter_mut().filter(|book| book.root == *root) {
                     book.missing = true;
@@ -245,7 +262,17 @@ impl Library {
                 book.missing = true;
             }
         }
+        // What is known about files is kept as long as a book has them.
+        let used: HashSet<PathBuf> = self.books.iter().flat_map(Book::paths).collect();
+        self.files.retain(|path, _| used.contains(path));
         *self != before
+    }
+
+    /// Forgets a book whose files are gone. Returns whether that was possible.
+    pub fn forget(&mut self, id: &str) -> bool {
+        let before = self.books.len();
+        self.books.retain(|book| book.id != id || !book.missing);
+        self.books.len() < before
     }
 
     fn update(&mut self, root: &Path, found: &[Seen]) {

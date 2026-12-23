@@ -401,6 +401,17 @@ impl Player {
         self.loaded = Some(Loaded { chapters: library.chapters(&book), book, parts, progress, art });
     }
 
+    /// Takes new names or a new cover without a break in the sound. Returns false if the files are not the same.
+    fn refresh(&mut self) -> bool {
+        let library = Library::load(&self.dirs);
+        let Some(loaded) = &mut self.loaded else { return true };
+        let Some(book) = library.book(&loaded.book.id).filter(|book| library.parts(book)[..] == loaded.parts[..]) else { return false };
+        let art = covers::place(&self.dirs, book).large;
+        loaded.art = if art.exists() { file_url(&art) } else { String::new() };
+        loaded.book = book.clone();
+        true
+    }
+
     fn play(&mut self) {
         let rewind = Settings::load(&self.dirs).rewind;
         let position = self.position();
@@ -427,7 +438,7 @@ impl Player {
         self.engine.play();
         self.playing = true;
         self.since = Some(Instant::now());
-        self.saved = Instant::now();
+        self.save();
     }
 
     fn pause(&mut self) {
@@ -489,6 +500,7 @@ impl Player {
                     self.play();
                 }
             }
+            Command::Reload if self.refresh() => {}
             Command::Reload => {
                 if let Some(id) = self.loaded.as_ref().map(|loaded| loaded.book.id.clone()) {
                     let was_playing = self.playing;
@@ -587,6 +599,17 @@ impl Player {
                 self.stopped();
             }
             Event::Faded => {
+                if self.sleep == Some(Sleep::Chapter)
+                    && let Some(loaded) = &self.loaded
+                {
+                    // The fade ends a moment before or after the chapter. Go on exactly where the next one begins.
+                    let position = self.position();
+                    let near = loaded.chapters.iter().map(|chapter| chapter.start).min_by_key(|start| start.abs_diff(position));
+                    if let Some(start) = near.filter(|start| start.abs_diff(position) < 3000) {
+                        self.engine.seek(start);
+                        self.asked = Some((start, Instant::now()));
+                    }
+                }
                 self.sleep = None;
                 self.stopped();
             }

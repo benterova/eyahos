@@ -10,7 +10,7 @@ description = "Audiobook library and player for COSMIC on touch tablets"
 # little memory. It stays when the window is closed, and a crash of one of them does not take the other one down.
 [[bin]]
 name = "audiobooks"
-path = "src/bin/audiobooks.rs"
+path = "src/bin/audiobooks/main.rs"
 
 [[bin]]
 name = "audiobooks-player"
@@ -28,6 +28,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 # Output
 pipewire = { version = "0.10.1", features = ["v0_3_49"] }
 rtrb = "0.3"
+# Draws the names on covers. It is the version that iced uses.
+cosmic-text = "0.19"
 # The rest
 futures-util = "0.3"
 notify = "8.2"
