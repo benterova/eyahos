@@ -68,6 +68,17 @@ const NAMESPACE: &str = "cosmic-ext-tablet-home";
 /// Margin of the closed sheet. Far enough outside for every screen in every orientation, so that turning the screen does
 /// not show it.
 const PARKED: i32 = 8000;
+/// The top bar and the dock are not higher than this together. More means that the sizes do not belong together.
+const BARS_MAX: u32 = 200;
+/// Anything higher than this is the top bar and a dock, not the top bar alone.
+const TOP_BAR_MAX: u32 = 56;
+/// The usual top bar. Counts until it was seen alone, when the dock was there from the start.
+const TOP_BAR: u32 = 32;
+
+/// How much of what the bars take is at the top. The layer shell only tells how much they take together.
+const fn top_bar(bars: u32, last: u32) -> u32 {
+    if bars > 0 && bars <= TOP_BAR_MAX { bars } else { last }
+}
 /// Without a frame callback for this long the surface is covered. Motion goes on without it.
 const FRAME_LIMIT: Duration = Duration::from_millis(50);
 const BUTTON_LEFT: u32 = 0x110;
@@ -139,6 +150,7 @@ pub fn run(command: Option<Command>) {
         moving: false,
         waiting: None,
         margin: PARKED,
+        top_bar: TOP_BAR,
         watch: None,
         pictures: false,
         timer: None,
@@ -265,6 +277,8 @@ struct App {
     /// When the compositor was asked to tell when the next frame is due.
     waiting: Option<Instant>,
     margin: i32,
+    /// Height of the bar above, without the dock below.
+    top_bar: u32,
     watch: Option<Watch>,
     /// The row of open windows is on.
     pictures: bool,
@@ -347,11 +361,12 @@ impl App {
             } else {
                 0
             };
-            let panel = if panel <= 120 { panel as f32 } else { 0.0 };
-            self.ui.state.inset = panel;
+            let panel = if panel <= BARS_MAX { panel } else { 0 };
+            self.top_bar = top_bar(panel, self.top_bar);
+            self.ui.state.inset = self.top_bar.min(panel) as f32;
             self.ui
                 .state
-                .resize(Host::Home, (home.0 as f32, home.1 as f32 - panel));
+                .resize(Host::Home, (home.0 as f32, (home.1 - panel) as f32));
         }
         self.dirty = true;
         self.prepare_sheet = true;
@@ -1428,3 +1443,16 @@ delegate_touch!(App);
 cosmic_client_toolkit::delegate_toplevel_info!(App);
 cosmic_client_toolkit::delegate_toplevel_manager!(App);
 cosmic_client_toolkit::delegate_screencopy!(App);
+
+#[cfg(test)]
+mod bars {
+    use super::{TOP_BAR, top_bar};
+
+    #[test]
+    fn the_dock_does_not_count_as_top_bar() {
+        assert_eq!(top_bar(34, TOP_BAR), 34);
+        assert_eq!(top_bar(108, 34), 34);
+        assert_eq!(top_bar(108, TOP_BAR), TOP_BAR);
+        assert_eq!(top_bar(0, 34), 34);
+    }
+}
