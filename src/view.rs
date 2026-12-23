@@ -64,7 +64,7 @@ impl State {
 
 pub fn home(state: &mut State, res: &mut Resources) -> Scene {
     let layout = state.layout();
-    let mut painter = Painter::new(res, state.size, state.inset);
+    let mut painter = Painter::new(res, state.size, state.inset, state.below);
     let p = &mut painter;
     if layout.portrait {
         // Darker towards the clock and towards the rows.
@@ -1249,7 +1249,7 @@ fn typed_text(p: &mut Painter<'_>, text: &str, x: f32, y: f32, room: f32, size: 
 pub fn sheet(state: &mut State, res: &mut Resources) -> Scene {
     let (width, height) = state.sheet_size;
     let layout = state.layout();
-    let mut painter = Painter::new(res, state.sheet_size, 0.0);
+    let mut painter = Painter::new(res, state.sheet_size, 0.0, 0.0);
     let p = &mut painter;
     let theme = p.res.theme.clone();
     // Round corners at the top only: the bottom ones are outside of the surface.

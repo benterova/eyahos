@@ -280,6 +280,8 @@ pub enum Key<'a> {
 pub struct State {
     /// Height of the panel, which is above the home surface. All places on that surface are counted from below it.
     pub inset: f32,
+    /// Height of the dock below, 0 without one.
+    pub below: f32,
     pub size: (f32, f32),
     pub sheet_size: (f32, f32),
     /// The time of the event or frame that is being handled.
@@ -400,6 +402,7 @@ impl State {
     fn new(config: HomeConfig, handler: Option<cosmic_config::Config>) -> Self {
         Self {
             inset: 0.0,
+            below: 0.0,
             size: (0.0, 0.0),
             sheet_size: (0.0, 0.0),
             now: Instant::now(),

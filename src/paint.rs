@@ -193,14 +193,15 @@ pub struct Painter<'a> {
 }
 
 impl<'a> Painter<'a> {
-    pub fn new(res: &'a mut Resources, size: (f32, f32), origin: f32) -> Self {
+    /// `origin` is the height of the bar above, `below` that of the dock. Only the background goes behind them.
+    pub fn new(res: &'a mut Resources, size: (f32, f32), origin: f32, below: f32) -> Self {
         res.fonts.next_frame();
         let scale = res.scale;
         let clip = Rect::new(
             0,
             0,
             (size.0 * scale).round() as i32,
-            ((size.1 + origin) * scale).round() as i32,
+            ((size.1 + origin + below) * scale).round() as i32,
         );
         Self {
             res,

@@ -363,7 +363,9 @@ impl App {
             };
             let panel = if panel <= BARS_MAX { panel } else { 0 };
             self.top_bar = top_bar(panel, self.top_bar);
-            self.ui.state.inset = self.top_bar.min(panel) as f32;
+            let above = self.top_bar.min(panel);
+            self.ui.state.inset = above as f32;
+            self.ui.state.below = (panel - above) as f32;
             self.ui
                 .state
                 .resize(Host::Home, (home.0 as f32, (home.1 - panel) as f32));
