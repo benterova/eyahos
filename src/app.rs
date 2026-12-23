@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::apps::App;
+use crate::deck::{self, Deck, Way};
+use crate::mpris;
 use crate::notifications::{self, NotificationsAppletProxy};
 use crate::system::{self, Radio, Volume, VolumeEvent, VolumeRequest};
 use crate::tailscale;
@@ -19,6 +22,7 @@ use cosmic_notifications_util::Notification;
 use cosmic_settings_daemon_subscription as settings_daemon;
 use cosmic_settings_upower_subscription::device::{DeviceDbusEvent, device_subscription};
 use std::process::Command as Process;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
@@ -172,6 +176,10 @@ pub enum Message {
     VolumeEvent(VolumeEvent),
     Notifications(notifications::Event),
     SessionBus(Option<zbus::Connection>),
+    Media(deck::Message),
+    /// Go to the application that plays.
+    OpenPlayer,
+    StartPlayer(Arc<App>, Option<String>),
 }
 
 /// An on/off setting that is one key of a configuration.
@@ -267,6 +275,7 @@ pub struct Shade {
 
     applet: Option<NotificationsAppletProxy<'static>>,
     pub notifications: Vec<Notification>,
+    pub media: Deck,
     session_bus: Option<zbus::Connection>,
     panel: bool,
 }
@@ -340,6 +349,8 @@ impl Shade {
         self.clock_24h =
             Config::new(TIME_CONFIG, 1).is_ok_and(|c| c.get("military_time").unwrap_or(false));
 
+        self.media.open();
+
         let id = SurfaceId::unique();
         self.surface = Some(id);
         self.announce();
@@ -362,6 +373,7 @@ impl Shade {
         self.brightness_requests = None;
         // The next value is the first one after opening, not a key press.
         self.volume = None;
+        self.media.close();
         let surface = self.surface.take();
         self.announce();
         surface.map_or_else(Task::none, destroy_layer_surface)
@@ -615,6 +627,7 @@ impl cosmic::Application for Shade {
             clock_24h: false,
             applet: None,
             notifications: Vec::new(),
+            media: Deck::default(),
             session_bus: None,
             volume_sent: None,
             volume_sound: None,
@@ -668,7 +681,10 @@ impl cosmic::Application for Shade {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let mut subscriptions = vec![notifications::subscription().map(Message::Notifications)];
+        let mut subscriptions = vec![
+            notifications::subscription().map(Message::Notifications),
+            mpris::subscription().map(|event| Message::Media(deck::Message::Player(event))),
+        ];
         // Also ask once before the first use, so that the first shade already has the right tiles.
         let services_known =
             self.wifi.is_some() && self.bluetooth.is_some() && self.motion_sensor.is_some();
@@ -681,6 +697,9 @@ impl cosmic::Application for Shade {
                 device_subscription("shade-battery").map(Message::Battery),
                 Subscription::run(minutes),
             ]);
+            if self.media.moves() {
+                subscriptions.push(Subscription::run(seconds));
+            }
             if self.has_tailscale {
                 subscriptions.push(tailscale::status().map(Message::Tailscale));
             }
@@ -839,7 +858,24 @@ impl cosmic::Application for Shade {
             Message::SessionBus(bus) => {
                 self.announced = bus.clone().map(|bus| system::announce(bus, OPEN_NAME));
                 self.announce();
+                self.media.set_bus(bus.clone());
                 self.session_bus = bus;
+            }
+            Message::Media(message) => return media_task(self.media.update(message)),
+            Message::OpenPlayer => match self.media.show_player() {
+                Way::None => {}
+                Way::Done(task) => return Task::batch([media_task(task), self.close()]),
+                Way::Start(app) => {
+                    return request_token(Some(APP_ID.into()), self.surface).map(move |token| {
+                        cosmic::action::app(Message::StartPlayer(app.clone(), token))
+                    });
+                }
+            },
+            Message::StartPlayer(app, token) => {
+                if let Some(bus) = self.session_bus.clone() {
+                    tokio::spawn(async move { app.start(&bus, token).await });
+                }
+                return self.close();
             }
         }
         Task::none()
@@ -852,6 +888,21 @@ impl cosmic::Application for Shade {
     fn view_window(&self, _id: SurfaceId) -> Element<'_, Message> {
         self.view_shade()
     }
+}
+
+fn media_task(task: Task<deck::Message>) -> Task<Message> {
+    task.map(|action| action.map(Message::Media))
+}
+
+/// Ticks for the position of what plays. This runs only while that is on screen.
+fn seconds() -> impl cosmic::iced::futures::Stream<Item = Message> {
+    use cosmic::iced::futures::{SinkExt, channel::mpsc::Sender};
+    stream::channel(1, |mut output: Sender<Message>| async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            _ = output.send(Message::Tick).await;
+        }
+    })
 }
 
 /// Ticks at the start of every minute, for the clock.

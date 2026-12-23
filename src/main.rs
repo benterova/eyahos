@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod app;
+mod apps;
+mod cover;
+mod deck;
 mod gesture;
 mod localize;
+mod media;
+mod mpris;
 mod notifications;
+mod player;
 mod system;
 mod tailscale;
+mod tasks;
 mod view;
+mod windows;
 
 use app::{APP_ID, Command, Flags, Shade};
 use cosmic::app::Settings;

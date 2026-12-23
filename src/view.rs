@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::app::{Message, PowerAction, Shade, Tile, TileState};
+use crate::deck::Message as Deck;
 use crate::fl;
 use crate::gesture::gesture;
+use crate::media::{Media, time};
 use crate::notifications::default_action;
 use cosmic::cosmic_theme::Component;
 use cosmic::iced::core::text::{Ellipsize, EllipsizeHeightLimit, Wrapping};
@@ -11,7 +13,9 @@ use cosmic::iced::{Alignment, Background, Border, Color, Length, Size};
 use cosmic::widget::{self, button, column, container, icon, row, scrollable, text};
 use cosmic::{Element, Theme, theme};
 use cosmic_notifications_util::{ActionId, Notification, markup::html_to_spans};
+use std::path::Path;
 use std::rc::Rc;
+use std::time::Instant;
 
 const GAP: f32 = 12.0;
 const PADDING: f32 = 24.0;
@@ -23,6 +27,12 @@ const TILES_PER_ROW: usize = 3;
 const BUTTON: f32 = 56.0;
 const SLIDER_HEIGHT: f32 = 56.0;
 const HANDLE: f32 = 40.0;
+const RAIL: f32 = 16.0;
+/// Width and height of an album cover.
+const COVER: f32 = 72.0;
+const PROGRESS_HEIGHT: f32 = 48.0;
+const PROGRESS_HANDLE: f32 = 20.0;
+const PROGRESS_RAIL: f32 = 6.0;
 
 fn symbol<'a>(name: &str, size: u16) -> widget::Icon {
     icon::from_name(name.to_owned())
@@ -49,6 +59,11 @@ fn lines<'a>(
     .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(count)))
 }
 
+fn mix(from: Color, to: Color, amount: f32) -> Color {
+    let mix = |from: f32, to: f32| from + (to - from) * amount;
+    Color::from_rgb(mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b))
+}
+
 /// A filled, rounded button in the colours of one theme component.
 fn filled(pick: fn(&Theme) -> &Component, radius: fn(&Theme) -> [f32; 4]) -> theme::Button {
     let style = move |theme: &Theme, background: fn(&Component) -> Color, focused: bool| {
@@ -70,9 +85,11 @@ fn filled(pick: fn(&Theme) -> &Component, radius: fn(&Theme) -> [f32; 4]) -> the
         hovered: Box::new(move |focused, theme| style(theme, |c| c.base.into(), focused)),
         pressed: Box::new(move |focused, theme| style(theme, |c| c.pressed.into(), focused)),
         disabled: Box::new(move |theme| {
-            let on = Color::from(pick(theme).on).scale_alpha(0.4);
+            let component = pick(theme);
+            let on = Color::from(component.on).scale_alpha(0.4);
             button::Style {
-                icon_color: Some(on),
+                // Symbols are drawn without transparency.
+                icon_color: Some(mix(component.base.into(), component.on.into(), 0.4)),
                 text_color: Some(on),
                 background: Some(Background::Color(
                     Color::from(pick(theme).base).scale_alpha(0.4),
@@ -204,22 +221,21 @@ fn wide_button<'a>(
 }
 
 /// The COSMIC slider, with a rail and a handle that a finger does not cover completely.
-fn touch_slider(theme: &Theme) -> iced_slider::Style {
-    const RAIL: f32 = 16.0;
+fn touch_slider(theme: &Theme, rail: f32, handle: f32) -> iced_slider::Style {
     let cosmic = theme.cosmic();
     let fill = Background::Color(cosmic.accent.base.into());
     iced_slider::Style {
         rail: iced_slider::Rail {
             backgrounds: (fill, Background::Color(plain(theme).pressed.into())),
-            width: RAIL,
+            width: rail,
             border: Border {
-                radius: (RAIL / 2.0).into(),
+                radius: (rail / 2.0).into(),
                 ..Border::default()
             },
         },
         handle: iced_slider::Handle {
             shape: iced_slider::HandleShape::Circle {
-                radius: HANDLE / 2.0,
+                radius: handle / 2.0,
             },
             background: fill,
             border_width: 0.0,
@@ -231,8 +247,8 @@ fn touch_slider(theme: &Theme) -> iced_slider::Style {
     }
 }
 
-fn slider_class() -> theme::iced::Slider {
-    let style = Rc::new(touch_slider);
+fn slider_class(rail: f32, handle: f32) -> theme::iced::Slider {
+    let style = Rc::new(move |theme: &Theme| touch_slider(theme, rail, handle));
     theme::iced::Slider::Custom {
         active: style.clone(),
         hovered: style.clone(),
@@ -255,6 +271,22 @@ fn slider_row<'a>(
         .spacing(GAP)
         .align_y(Alignment::Center)
         .into()
+}
+
+fn card_class<'a>() -> theme::Container<'a> {
+    theme::Container::custom(|theme| {
+        let component = plain(theme);
+        container::Style {
+            icon_color: Some(component.on.into()),
+            text_color: Some(component.on.into()),
+            background: Some(Background::Color(component.base.into())),
+            border: Border {
+                radius: radius_m(theme).into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        }
+    })
 }
 
 fn age(notification: &Notification) -> String {
@@ -347,22 +379,47 @@ fn notification_card(notification: &Notification) -> Element<'_, Message> {
         );
     }
 
-    let card = container(card)
-        .width(Length::Fill)
-        .class(theme::Container::custom(|theme| {
-            let component = plain(theme);
-            container::Style {
-                icon_color: Some(component.on.into()),
-                text_color: Some(component.on.into()),
-                background: Some(Background::Color(component.base.into())),
-                border: Border {
-                    radius: radius_m(theme).into(),
-                    ..Border::default()
-                },
-                ..container::Style::default()
-            }
-        }));
+    let card = container(card).width(Length::Fill).class(card_class());
     gesture(card).on_swipe_sideways(Message::Dismiss(id)).into()
+}
+
+/// A round button of the media card. It is grey if the player cannot do this.
+fn media_button<'a>(
+    name: &str,
+    class: fn(&Theme) -> &Component,
+    message: Option<Deck>,
+) -> Element<'a, Message> {
+    let enabled = message.is_some();
+    let button = button::custom(container(symbol(name, 24)).center(Length::Fill))
+        .class(filled(class, radius_round))
+        .padding(0)
+        .width(BUTTON)
+        .height(BUTTON)
+        .on_press_maybe(message.map(Message::Media));
+    let button = gesture(button);
+    if enabled { button.shrinks() } else { button }.into()
+}
+
+/// Which of several players the card shows.
+fn dots<'a>(at: usize, count: usize) -> Element<'a, Message> {
+    let dots = (0..count.min(8)).map(|index| {
+        container(widget::space::horizontal().width(8).height(8))
+            .class(theme::Container::custom(move |theme| {
+                let color = Color::from(plain(theme).on);
+                let color = color.scale_alpha(if index == at { 0.9 } else { 0.3 });
+                container::Style::default()
+                    .background(color)
+                    .border(Border {
+                        radius: 4.0.into(),
+                        ..Border::default()
+                    })
+            }))
+            .into()
+    });
+    container(row::with_children(dots).spacing(8))
+        .center_x(Length::Fill)
+        .padding([0.0, 0.0, 12.0, 0.0])
+        .into()
 }
 
 impl Shade {
@@ -388,13 +445,13 @@ impl Shade {
         let body: Element<_> = if landscape {
             row::with_capacity(2)
                 .push(controls.width(Length::FillPortion(6)))
-                .push(container(self.notification_list()).width(Length::FillPortion(5)))
+                .push(container(self.messages()).width(Length::FillPortion(5)))
                 .spacing(PADDING)
                 .into()
         } else {
             column::with_capacity(2)
                 .push(controls)
-                .push(self.notification_list())
+                .push(self.messages())
                 .spacing(PADDING)
                 .into()
         };
@@ -591,7 +648,7 @@ impl Shade {
             .height(SLIDER_HEIGHT)
             .handle_width(HANDLE)
             .handle_height(HANDLE)
-            .class(slider_class());
+            .class(slider_class(RAIL, HANDLE));
             let percent = 100.0 * f64::from(brightness.level) / f64::from(brightness.max);
             let percent = percent.round().clamp(0.0, 100.0) as u32;
             let mark = container(symbol("display-brightness-high-symbolic", 24)).center(BUTTON);
@@ -614,11 +671,180 @@ impl Shade {
                 .height(SLIDER_HEIGHT)
                 .handle_width(HANDLE)
                 .handle_height(HANDLE)
-                .class(slider_class());
+                .class(slider_class(RAIL, HANDLE));
             let mute = round_button(icon_name, Message::ToggleMute);
             sliders = sliders.push(slider_row(mute, slider.into(), level));
         }
         sliders.into()
+    }
+
+    /// What plays, and the notifications below it.
+    fn messages(&self) -> Element<'_, Message> {
+        column::with_capacity(2)
+            .push_maybe(
+                self.media
+                    .players
+                    .current()
+                    .map(|media| self.media_card(media)),
+            )
+            .push(self.notification_list())
+            .spacing(PADDING)
+            .into()
+    }
+
+    fn media_cover(&self, media: &Media) -> Element<'_, Message> {
+        if let Some(cover) = self.media.cover(media) {
+            return widget::image(cover.clone())
+                .width(COVER)
+                .height(COVER)
+                .into();
+        }
+        // Without a cover: the icon of the application that plays.
+        let icon: Element<_> = match self.media.app(media).map(|app| app.icon.as_str()) {
+            Some(path) if path.starts_with('/') => {
+                icon::icon(icon::from_path(Path::new(path).into()))
+                    .size(56)
+                    .into()
+            }
+            Some(name) => icon::from_name(name.to_owned())
+                .size(56)
+                .fallback(Some(icon::IconFallback::Names(vec![
+                    "multimedia-player".into(),
+                ])))
+                .icon()
+                .into(),
+            None => symbol("emblem-music-symbolic", 32).into(),
+        };
+        container(icon).center(COVER).into()
+    }
+
+    fn media_card<'a>(&'a self, media: &'a Media) -> Element<'a, Message> {
+        let (at, count) = self.media.players.place();
+        let name = match self.media.app(media) {
+            Some(app) => app.name.as_str(),
+            None => media.names[1].as_str(),
+        };
+        let title = if media.title.is_empty() {
+            name
+        } else {
+            media.title.as_str()
+        };
+        let mut words = column::with_capacity(3)
+            .push(one_line(text::caption(name)))
+            .push(one_line(text::heading(title)))
+            .spacing(2)
+            .width(Length::Fill);
+        if !media.artist.is_empty() {
+            words = words.push(one_line(text::body(media.artist.as_str())));
+        }
+        let about = row::with_capacity(2)
+            .push(self.media_cover(media))
+            .push(words)
+            .spacing(GAP)
+            .align_y(Alignment::Center);
+        let about = button::custom(about)
+            .class(bare())
+            .padding(GAP)
+            .width(Length::Fill)
+            .on_press(Message::OpenPlayer);
+
+        let toggle = if media.playing {
+            "media-playback-pause-symbolic"
+        } else {
+            "media-playback-start-symbolic"
+        };
+        let buttons = row::with_capacity(3)
+            .push(media_button(
+                "media-skip-backward-symbolic",
+                plain,
+                media.can_previous().then_some(Deck::Previous),
+            ))
+            .push(media_button(
+                toggle,
+                accent,
+                media.can_toggle().then_some(Deck::Toggle),
+            ))
+            .push(media_button(
+                "media-skip-forward-symbolic",
+                plain,
+                media.can_next().then_some(Deck::Next),
+            ))
+            .spacing(8);
+        let top = row::with_capacity(2)
+            .push(about)
+            .push(buttons)
+            .padding([0.0, GAP, 0.0, 0.0])
+            .align_y(Alignment::Center);
+        let mut top = gesture(top).on_swipe_up(Message::Close);
+        if count > 1 {
+            top = top.on_swipe_left_or_right(
+                Message::Media(Deck::Turn(true)),
+                Message::Media(Deck::Turn(false)),
+            );
+        }
+
+        // Outside of the gesture: a finger that moves the position swipes sideways.
+        let card = column::with_capacity(3)
+            .push(top)
+            .push_maybe(self.media_progress(media))
+            .push_maybe((count > 1).then(|| dots(at, count)));
+        container(card)
+            .width(Length::Fill)
+            .class(card_class())
+            .into()
+    }
+
+    fn media_progress(&self, media: &Media) -> Option<Element<'_, Message>> {
+        let (position, length) = media.progress(Instant::now())?;
+        let position = self.media.dragged.unwrap_or(position).min(length);
+        let time = |seconds, align| {
+            container(text::caption(time(seconds)))
+                .width(if length < 3600 { 40.0 } else { 56.0 })
+                .align_x(align)
+        };
+        let bar: Element<_> = if media.can_seek() {
+            widget::slider(0..=length, position, |second| {
+                Message::Media(Deck::Drag(second))
+            })
+            .on_release(Message::Media(Deck::Dropped))
+            .height(PROGRESS_HEIGHT)
+            .handle_width(PROGRESS_HANDLE)
+            .handle_height(PROGRESS_HANDLE)
+            .class(slider_class(PROGRESS_RAIL, PROGRESS_HANDLE))
+            .into()
+        } else {
+            let part = |weight: u32, color: fn(&Theme) -> Color| {
+                container(widget::space::horizontal().height(PROGRESS_RAIL))
+                    // Zero would take no share at all.
+                    .width(Length::FillPortion(weight.clamp(1, 1000) as u16))
+                    .class(theme::Container::custom(move |theme| {
+                        container::Style::default()
+                            .background(color(theme))
+                            .border(Border {
+                                radius: (PROGRESS_RAIL / 2.0).into(),
+                                ..Border::default()
+                            })
+                    }))
+            };
+            let done = (f64::from(position) / f64::from(length) * 1000.0) as u32;
+            let bar = row::with_capacity(2)
+                .push(part(done, |theme| theme.cosmic().accent.base.into()))
+                .push(part(1000 - done, |theme| plain(theme).pressed.into()));
+            container(bar)
+                .center_y(PROGRESS_HEIGHT)
+                .width(Length::Fill)
+                .into()
+        };
+        Some(
+            row::with_capacity(3)
+                .push(time(position, Alignment::Start))
+                .push(bar)
+                .push(time(length, Alignment::End))
+                .spacing(8)
+                .padding([0.0, 16.0, 4.0, 16.0])
+                .align_y(Alignment::Center)
+                .into(),
+        )
     }
 
     fn notification_list(&self) -> Element<'_, Message> {

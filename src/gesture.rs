@@ -38,7 +38,8 @@ pub struct Gesture<'a, Message> {
     content: Element<'a, Message>,
     on_long_press: Option<Message>,
     on_swipe_up: Option<Message>,
-    on_swipe_sideways: Option<Message>,
+    /// For a swipe to the left and to the right.
+    on_swipe_sideways: Option<(Message, Message)>,
     shrinks: bool,
 }
 
@@ -53,8 +54,15 @@ impl<Message> Gesture<'_, Message> {
         self
     }
 
-    pub fn on_swipe_sideways(mut self, message: Message) -> Self {
-        self.on_swipe_sideways = Some(message);
+    pub fn on_swipe_sideways(self, message: Message) -> Self
+    where
+        Message: Clone,
+    {
+        self.on_swipe_left_or_right(message.clone(), message)
+    }
+
+    pub fn on_swipe_left_or_right(mut self, left: Message, right: Message) -> Self {
+        self.on_swipe_sideways = Some((left, right));
         self
     }
 
@@ -156,7 +164,8 @@ impl<Message: Clone> Gesture<'_, Message> {
                     return self.on_swipe_up.clone();
                 }
                 if dx.abs() > 1.5 * SWIPE && dx.abs() > 2.0 * dy.abs() {
-                    return self.on_swipe_sideways.clone();
+                    let (left, right) = self.on_swipe_sideways.as_ref()?;
+                    return Some(if dx < 0.0 { left } else { right }.clone());
                 }
             }
             Input::End(finger) => {
