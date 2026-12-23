@@ -1,0 +1,5 @@
+[source.libcosmic]
+git = "https://github.com/pop-os/libcosmic.git"
+replace-with = "libcosmic-local"
+[source.libcosmic-local]
+git = "../cosmic/src/apps-tools/libcosmic"
