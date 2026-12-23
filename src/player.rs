@@ -187,7 +187,9 @@ fn windows<'a>(
     });
 
     // Browsers have several names: `brave`, `brave-browser`, `brave-browser-stable`.
-    let family = media.names().find_map(browser);
+    // Browsers made from Chromium may also use its name on the bus, Brave does. So any other name counts more.
+    let family = (media.names().filter_map(browser))
+        .reduce(|best, other| if best == "chromium" { other } else { best });
     let is_family =
         |id: &str| family.is_some() && web_browser(id).is_none() && browser(id) == family;
     let app = app.or_else(|| apps.iter().find(|app| is_family(&app.id)));
@@ -202,8 +204,11 @@ fn windows<'a>(
     };
     // Web applications run in the process of their browser and play in its name.
     let web = |task: &&Task| family.is_some() && web_browser(&task.app_id) == family;
-    let windows = tasks.iter().filter(own).chain(tasks.iter().filter(web));
-    (app, windows.collect())
+    // Its own pages, such as `brave://settings`, do not play.
+    let internal = |task: &&Task| family.is_some_and(|name| fold(&task.title).starts_with(&format!("{name}://")));
+    let mut windows: Vec<_> = tasks.iter().filter(|task| own(task) || web(task)).collect();
+    windows.sort_by_key(internal);
+    (app, windows)
 }
 
 #[cfg(test)]
@@ -246,7 +251,7 @@ mod tests {
         .collect()
     }
 
-    /// Windows as (application, title). The first is the oldest.
+    /// Windows as (application, title). The last was used last.
     fn windows(list: &[(&str, &str)]) -> Tasks {
         let mut tasks = Tasks::new();
         for (id, (app, title)) in (1..).zip(list) {
@@ -258,6 +263,7 @@ mod tests {
             };
             tasks.update(window, 1.6, Instant::now());
         }
+        tasks.all.reverse();
         tasks.name_all(&apps());
         tasks
     }
@@ -287,8 +293,7 @@ mod tests {
         // The tab is in the background.
         let other = media("Something else", ["brave-browser", "Brave"], &["brave"]);
         assert_eq!(found(&other, &tasks, Some(1)).1, Some(1));
-        let last = tasks.all.iter().find(|task| task.app_id == "brave-browser");
-        assert_eq!(found(&other, &tasks, None).1, last.map(|task| task.id));
+        assert_eq!(found(&other, &tasks, None).1, Some(3));
         // A window that has nothing to do with it was in front.
         assert_ne!(found(&other, &tasks, Some(9)).1, Some(9));
     }
@@ -357,14 +362,39 @@ mod tests {
         assert_eq!(found(&brave, &tasks, None), web);
         let hidden = media("Another", ["", "Brave"], &["brave"]);
         assert_eq!(found(&hidden, &tasks, Some(1)), web);
-        // Without a title or a source it is the browser itself.
+        // Without a title or a source it is the window used last.
         let browser = ("brave-browser".into(), Some(2));
         assert_eq!(found(&hidden, &tasks, None), browser);
+        let after = windows(&[("brave-browser", "News - Brave"), ("brave-abcd-Default", "Music")]);
+        assert_eq!(found(&hidden, &after, None), ("brave-abcd-Default".into(), Some(2)));
         let alone = windows(&[("brave-abcd-Default", "Music")]);
         assert_eq!(found(&hidden, &alone, None), web);
         // Another browser has nothing to do with it.
         let firefox = media("Rain Sounds", ["firefox", "Firefox"], &["firefox"]);
         assert_eq!(found(&firefox, &tasks, None).1, None);
+    }
+
+    /// As seen on the tablet: Brave calls itself Chromium, and the window of the YouTube application is only called "YouTube".
+    #[test]
+    fn a_web_application_of_a_browser_with_the_name_of_chromium() {
+        let playing = |playing| Media {
+            playing,
+            player: "p".into(),
+            ..media("The problem with cowboys", ["chromium-browser", "Brave"], &["brave"])
+        };
+        let web = ("brave-abcd-Default".to_owned(), Some(1));
+        let settings = ("brave-browser", "brave://app-settings/abcd - Brave");
+        // The browser was used last. Its settings do not play.
+        let tasks = windows(&[("brave-abcd-Default", "YouTube"), settings]);
+        assert_eq!(found(&playing(true), &tasks, None), web);
+        // It started in the application, and another page was opened in the browser then.
+        let tasks = windows(&[("brave-abcd-Default", "YouTube"), ("brave-browser", "News - Brave")]);
+        let apps = apps();
+        let mut memory = Memory::default();
+        memory.update(Some(&playing(true)), &apps, &tasks.all, Some(1));
+        memory.update(Some(&playing(false)), &apps, &tasks.all, Some(2));
+        let (app, window) = memory.find(&playing(false), &apps, &tasks.all);
+        assert_eq!((app.map(|app| app.id.clone()).unwrap_or_default(), window), web);
     }
 
     #[test]
