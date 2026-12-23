@@ -737,7 +737,7 @@ impl State {
         let room = if self.layout().portrait {
             self.favorites_place().0 - view::clock_end(self) - 12.0
         } else {
-            view::cards_end(self) - view::clock_size(self) - 44.0
+            view::cards_end(self) - view::clock_size(self) - 20.0
         };
         let room = room - view::cards_height(self);
         // More would be a list to read, and there is a place for that.

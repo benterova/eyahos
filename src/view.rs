@@ -126,8 +126,8 @@ pub fn home(state: &mut State, res: &mut Resources) -> Scene {
 
 /// The lines below the digits.
 const LINES: f32 = 82.0;
-/// Two lines of digits and the gap between them, relative to the height of one.
-const DIGITS: f32 = 2.15;
+/// Two lines of digits and the gaps below them, relative to the height of one.
+const DIGITS: f32 = 2.3;
 const CLOCK_TOP: f32 = 60.0;
 
 /// The height of the digits when nothing else needs the room.
@@ -176,7 +176,8 @@ fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32)
             .min((end - 24.0 - LINES) / DIGITS)
             .max(56.0);
         let block = digits * DIGITS + LINES;
-        let top = height / 2.0 - RAISED - block / 2.0;
+        // To the eye it ends with the text of the last line.
+        let top = height / 2.0 - RAISED - (block - 28.0) / 2.0;
         (top.min(end - block).max(20.0), digits)
     };
     let gap = digits * 0.15;
