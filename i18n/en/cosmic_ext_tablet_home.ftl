@@ -25,10 +25,13 @@ month = { $number ->
 }
 battery = { $percent } %
 battery-charging = { $percent } %, charging
-unread = { $count ->
-    [one] 1 unread notification
-   *[other] { $count } unread notifications
+more-notices = Notifications from { $count ->
+    [one] 1 more app
+   *[other] { $count } more apps
 }
+now = now
+minutes = { $count } min
+hours = { $count } h
 opening = Opening…
 search = Search apps
 nothing-found = No app matches “{ $query }”
@@ -45,7 +48,6 @@ close-all = Close all
 pin = Add to home
 unpin = Remove from home
 home-full = Home is full
-move = Move
 rename = Rename
 hide = Hide
 show = Show again

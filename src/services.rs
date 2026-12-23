@@ -4,12 +4,14 @@
 
 use crate::apps::App;
 use crate::config::APP_ID;
+use crate::notices::plain;
 use crate::player::process_names;
 use calloop::channel;
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
+use std::time::Instant;
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -87,10 +89,12 @@ pub enum MediaCommand {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
-    id: u32,
+    pub id: u32,
     /// The desktop file id and the name that came with the notification.
     pub names: [String; 2],
     pub summary: String,
+    pub body: String,
+    pub at: Instant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -123,6 +127,8 @@ pub enum Request {
         token: Option<String>,
     },
     Media(MediaCommand),
+    /// Dismiss notifications.
+    Dismiss(Vec<u32>),
 }
 
 /// Starts the services. Returns `None` if another instance runs, after passing `command` on to it.
@@ -293,6 +299,24 @@ async fn requests(
                 tokio::spawn(cosmic_launch::process::spawn(process));
             }
             Request::Media(command) => _ = media.send(command),
+            Request::Dismiss(ids) => {
+                let Some(session) = session.cloned() else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let name = "org.freedesktop.Notifications";
+                    let path = "/org/freedesktop/Notifications";
+                    for id in ids {
+                        let method = "CloseNotification";
+                        let result = session
+                            .call_method(Some(name), path, Some(name), method, &id)
+                            .await;
+                        if let Err(err) = result {
+                            tracing::warn!("cannot dismiss a notification: {err}");
+                        }
+                    }
+                });
+            }
         }
     }
 }
@@ -528,11 +552,15 @@ async fn notifications(events: &channel::Sender<Event>) -> zbus::Result<()> {
                     i32,
                 );
                 let body = message.body();
-                let Ok((app, id, _icon, summary, _body, _actions, hints, _timeout)) =
+                let Ok((app, id, _icon, summary, text, _actions, hints, _timeout)) =
                     body.deserialize::<Body<'_>>()
                 else {
                     continue;
                 };
+                if matches!(hints.get("transient"), Some(Variant::Bool(true))) {
+                    continue;
+                }
+                // Such as the volume: shown once and not kept.
                 if matches!(hints.get("transient"), Some(Variant::Bool(true))) {
                     continue;
                 }
@@ -543,7 +571,9 @@ async fn notifications(events: &channel::Sender<Event>) -> zbus::Result<()> {
                 let notice = Notice {
                     id,
                     names: [entry, app.to_owned()],
-                    summary: summary.to_owned(),
+                    summary: plain(summary),
+                    body: plain(text),
+                    at: Instant::now(),
                 };
                 let sender = header.sender().map(ToString::to_string).unwrap_or_default();
                 if pending.len() > 32 {

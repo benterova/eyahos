@@ -625,6 +625,7 @@ impl App {
                     );
                 }
                 Effect::Media(command) => _ = self.requests.send(Request::Media(command)),
+                Effect::Dismiss(ids) => _ = self.requests.send(Request::Dismiss(ids)),
                 Effect::Activate(window) => self.act_on_window(window, false),
                 Effect::Close(window) => self.act_on_window(window, true),
                 Effect::TextInput(wanted) => {
@@ -667,7 +668,7 @@ impl App {
         match event {
             Event::Command(command) => state.command(command),
             Event::Media(media) => state.set_media(media),
-            Event::Notices(notices) => state.notices = notices,
+            Event::Notices(notices) => state.set_notices(notices),
             Event::Battery(battery) => state.battery = battery,
             Event::Mounted(path) => state.add_card(CardKind::Storage(path)),
             Event::Unmounted(path) => state.unmounted(&path),

@@ -9,6 +9,7 @@ mod capture;
 mod config;
 mod icons;
 mod localize;
+mod notices;
 mod paint;
 mod player;
 mod scrub;

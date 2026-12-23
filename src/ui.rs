@@ -12,11 +12,13 @@ use crate::canvas::Scene;
 use crate::config::{self, HomeConfig};
 use crate::fl;
 use crate::icons::Symbol;
+use crate::notices::{self, Notices};
 use crate::paint::{Resources, Theme};
 use crate::player;
 use crate::scrub::Strip;
 use crate::services::{Battery, Command, Media, MediaCommand, Notice};
 use crate::tasks::{self, Area, Tasks, Window};
+use crate::view;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -74,6 +76,9 @@ pub enum Target {
     /// An open window.
     Task(u32),
     Notifications,
+    /// The notifications of an application.
+    Notice(String),
+    CloseNotice(String),
     MenuItem(usize),
     /// The menu, but none of its entries.
     MenuBody,
@@ -197,7 +202,7 @@ impl Press {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Mode {
     /// Not decided yet: a tap, a long press or a movement.
     Pending,
@@ -225,6 +230,8 @@ enum Mode {
     },
     /// Pulls an open window up to close it.
     Task(u32),
+    /// Pulls the notifications of an application aside.
+    Notice(String),
     /// Nothing more happens until the finger is lifted.
     Over,
 }
@@ -252,6 +259,8 @@ pub enum Effect {
     /// Return to an open window.
     Activate(u32),
     Close(u32),
+    /// Dismiss notifications.
+    Dismiss(Vec<u32>),
     /// Text input starts (true) or ends.
     TextInput(bool),
 }
@@ -295,7 +304,8 @@ pub struct State {
     source: Option<u32>,
     /// The player was asked to show its window at this time.
     raised: Option<Instant>,
-    pub notices: Vec<Notice>,
+    unread: Vec<Notice>,
+    pub notices: Notices,
     pub battery: Option<Battery>,
     pub cards: Vec<Card>,
     pub tasks: Tasks,
@@ -407,7 +417,8 @@ impl State {
             player: (None, None),
             source: None,
             raised: None,
-            notices: Vec::new(),
+            unread: Vec::new(),
+            notices: Notices::new(),
             battery: None,
             cards: Vec::new(),
             tasks: Tasks::new(),
@@ -538,6 +549,7 @@ impl State {
 
     fn name_tasks(&mut self) {
         self.tasks.name_all(&self.all);
+        self.notices.update(&self.unread, &self.all);
         // What has a window is not starting any more.
         let named = || self.tasks.all.iter().filter_map(|task| task.app.as_ref());
         self.starting
@@ -712,10 +724,30 @@ impl State {
             .retain(|card| !matches!(&card.kind, CardKind::Storage(at) if at == path));
     }
 
+    pub fn set_notices(&mut self, notices: Vec<Notice>) {
+        self.unread = notices;
+        self.notices.update(&self.unread, &self.all);
+    }
+
+    /// How many rows with notifications there is room for.
+    fn notice_limit(&self) -> usize {
+        if !self.config.show_notifications {
+            return 0;
+        }
+        let room = if self.layout().portrait {
+            self.favorites_place().0 - view::clock_end(self) - 12.0
+        } else {
+            view::cards_end(self) - view::clock_size(self) - 44.0
+        };
+        let room = room - view::cards_height(self);
+        // More would be a list to read, and there is a place for that.
+        ((room / notices::ROW).max(0.0) as usize).min(3)
+    }
+
     /// The unread notifications of an application, latest first.
     pub fn notices_of<'a>(&'a self, app: &'a App) -> impl Iterator<Item = &'a Notice> {
         let shown = self.config.show_notifications;
-        self.notices
+        self.unread
             .iter()
             .rev()
             .filter(move |notice| shown && notice.names.iter().any(|name| app.is_called(name)))
@@ -921,6 +953,12 @@ impl State {
             || self.scroll.moving()
             || self.grid.moving();
         moving |= self.tasks.step(dt, now);
+        self.notices.limit = self.notice_limit();
+        let held = self.press.as_ref().and_then(|press| match &press.mode {
+            Mode::Notice(key) => Some(key.as_str()),
+            _ => None,
+        });
+        moving |= self.notices.step(dt, held);
         for place in self.places.values_mut() {
             place.step(dt, 0.3);
             moving |= !place.resting();
@@ -1506,7 +1544,7 @@ impl State {
             self.decide(dx, dy);
         }
         let Some(press) = &self.press else { return };
-        match press.mode {
+        match press.mode.clone() {
             Mode::Pending | Mode::Over => {}
             Mode::Menu => {
                 if dx.abs().max(dy.abs()) > SLOP {
@@ -1548,6 +1586,7 @@ impl State {
             Mode::Reorder { grab } => self.reorder(y - grab),
             Mode::Tasks { from } => self.tasks.scroll.drag(from + dx),
             Mode::Task(id) => self.tasks.drag(id, dy),
+            Mode::Notice(key) => self.notices.drag(&key, dx),
         }
     }
 
@@ -1587,7 +1626,10 @@ impl State {
                 from: self.tasks.scroll.pos,
             }
         } else if !vertical {
-            Mode::Over
+            match target {
+                Some(Target::Notice(key) | Target::CloseNotice(key)) => Mode::Notice(key),
+                _ => Mode::Over,
+            }
         } else if let Some(Target::Task(id)) = target {
             Mode::Task(id)
         } else {
@@ -1667,7 +1709,7 @@ impl State {
         }
         let press = self.press.take().unwrap();
         let (vx, vy) = press.velocity.at(self.touched);
-        match press.mode {
+        match press.mode.clone() {
             Mode::Pending => self.tap(press.host, press.target, press.start),
             Mode::Over => {}
             Mode::Menu => {
@@ -1719,6 +1761,10 @@ impl State {
                 }
             }
             Mode::Tasks { .. } => self.tasks.scroll.release(vx),
+            Mode::Notice(key) => {
+                let ids = self.notices.drop(&key, vx, self.layout().column.1);
+                self.dismiss(ids);
+            }
             Mode::Task(id) => {
                 if self.tasks.drop_card(id, vy, self.now) {
                     self.effects.push(Effect::Close(id));
@@ -1730,6 +1776,18 @@ impl State {
                 self.config.reorder(&order);
                 self.save();
             }
+        }
+    }
+
+    /// Opens the panel with all notifications.
+    fn open_panel(&mut self) {
+        let command = ["cosmic-ext-tablet-shade", "open"].map(Into::into);
+        self.effects.push(Effect::Run(command.into()));
+    }
+
+    fn dismiss(&mut self, ids: Vec<u32>) {
+        if !ids.is_empty() {
+            self.effects.push(Effect::Dismiss(ids));
         }
     }
 
@@ -1757,7 +1815,7 @@ impl State {
         let Some(press) = self.press.take() else {
             return;
         };
-        match press.mode {
+        match press.mode.clone() {
             Mode::Scrub => {
                 self.scrub = None;
                 self.wave.target = 0.0;
@@ -1776,6 +1834,7 @@ impl State {
                 }
             }
             Mode::Tasks { .. } => self.tasks.scroll.release(0.0),
+            Mode::Notice(key) => _ = self.notices.drop(&key, 0.0, f32::MAX),
             Mode::Task(id) => _ = self.tasks.drop_card(id, f32::MAX, self.now),
             Mode::Reorder { .. } => {
                 self.dragged = None;
@@ -1871,11 +1930,23 @@ impl State {
             Some(Target::Media(command)) => self.effects.push(Effect::Media(command)),
             Some(Target::RowMedia) => self.effects.push(Effect::Media(MediaCommand::PlayPause)),
             Some(Target::OpenPlayer) => self.open_player(),
-            Some(Target::Notifications) => {
-                self.effects.push(Effect::Run(vec![
-                    "cosmic-ext-tablet-shade".into(),
-                    "open".into(),
-                ]));
+            Some(Target::Notifications) => self.open_panel(),
+            Some(Target::Notice(key)) => {
+                let app = self.notices.get(&key).map(|group| group.app.clone());
+                match app {
+                    Some(Some(app)) => {
+                        let ids = self.notices.dismiss(&key, self.layout().column.1);
+                        self.dismiss(ids);
+                        self.open(app);
+                    }
+                    // The panel has the buttons that came with it.
+                    Some(None) => self.open_panel(),
+                    None => {}
+                }
+            }
+            Some(Target::CloseNotice(key)) => {
+                let ids = self.notices.dismiss(&key, self.layout().column.1);
+                self.dismiss(ids);
             }
             Some(Target::Card(i)) => {
                 let Some(card) = self.cards.get(i).cloned() else {
@@ -2386,5 +2457,20 @@ mod tests {
         assert!(state.menu.is_none());
         state.up(Some(0));
         assert!(done(&mut state).is_empty());
+    }
+
+    #[test]
+    fn the_mouse_opens_the_menu_and_hides_an_application() {
+        let mut state = state_with_apps();
+        state.right_click(Host::Home, 900.0, 200.0);
+        let menu = state.menu.as_ref().expect("no menu");
+        let hide = |item: &MenuItem| item.action == MenuAction::Hide;
+        let at = menu.items.iter().position(hide).unwrap();
+        state.menu_action(at);
+        assert_eq!(state.config.hidden, ["brave-abcd-Default"]);
+        let is_web = |app: &Arc<App>| app.id == "brave-abcd-Default";
+        assert!(!state.apps.iter().any(is_web) && !state.favorites.iter().any(is_web));
+        // Search still finds it.
+        assert!(state.all.iter().any(is_web));
     }
 }

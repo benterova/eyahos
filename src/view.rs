@@ -7,6 +7,7 @@ use crate::apps::App;
 use crate::canvas::{Color, Scene};
 use crate::fl;
 use crate::icons::{Source, Symbol};
+use crate::notices::{self, Group};
 use crate::paint::{Align, Painter, Resources, style};
 use crate::scrub::{BULGE, Strip};
 use crate::services::{Media, MediaCommand};
@@ -123,6 +124,32 @@ pub fn home(state: &mut State, res: &mut Resources) -> Scene {
 
 // Clock
 
+/// The lines below the digits.
+const LINES: f32 = 82.0;
+/// Two lines of digits and the gap between them, relative to the height of one.
+const DIGITS: f32 = 2.15;
+const CLOCK_TOP: f32 = 60.0;
+
+/// The height of the digits when nothing else needs the room.
+fn clock_digits(state: &State) -> f32 {
+    let height = state.size.1;
+    if state.layout().portrait {
+        (height * 0.125).clamp(60.0, 168.0)
+    } else {
+        (height * 0.232).clamp(56.0, 190.0)
+    }
+}
+
+/// The height of the clock with everything that belongs to it.
+pub fn clock_size(state: &State) -> f32 {
+    clock_digits(state) * DIGITS + LINES
+}
+
+/// Where the clock ends in portrait.
+pub fn clock_end(state: &State) -> f32 {
+    CLOCK_TOP + clock_size(state)
+}
+
 fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32) {
     let theme = p.res.theme.clone();
     let (x, width) = layout.column;
@@ -140,15 +167,14 @@ fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32)
     // Two lines of large digits. Their left edges are aligned by what is visible of them.
     // Below them are the date and the battery. In landscape all of it is as high as the favourites, or above what
     // else there is.
-    const LINES: f32 = 82.0;
-    const DIGITS: f32 = 2.15;
     let (top, digits) = if layout.portrait {
-        (60.0, (height * 0.125).clamp(60.0, 168.0))
+        (CLOCK_TOP, clock_digits(state))
     } else {
-        let end = cards_end(state) - cards_height(state);
-        let digits = (height * 0.232)
+        let rows = state.notices.rows.pos * notices::ROW;
+        let end = cards_end(state) - cards_height(state) - rows;
+        let digits = clock_digits(state)
             .min((end - 24.0 - LINES) / DIGITS)
-            .clamp(56.0, 190.0);
+            .max(56.0);
         let block = digits * DIGITS + LINES;
         let top = height / 2.0 - RAISED - block / 2.0;
         (top.min(end - block).max(20.0), digits)
@@ -208,9 +234,10 @@ fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32)
         };
         left += p.text(&text, left, y, style(17.0, 400, color), Align::Left, None) + 24.0;
     }
-    if state.config.show_notifications && !state.notices.is_empty() {
+    let more = state.notices.more();
+    if state.config.show_notifications && more > 0 {
         let target = Target::Notifications;
-        let text = fl!("unread", count = state.notices.len());
+        let text = fl!("more-notices", count = more);
         let glow = state.glow(Host::Home, &target);
         let room = (x + width - left - 30.0).max(40.0);
         let text_width = p.text(&text, left + 26.0, y, small, Align::Left, Some(room));
@@ -232,13 +259,13 @@ fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32)
 }
 
 /// Height of all cards about files, applications and media.
-fn cards_height(state: &State) -> f32 {
+pub fn cards_height(state: &State) -> f32 {
     let media = state.config.show_media && state.media.is_some();
     state.cards.len() as f32 * 68.0 + if media { 92.0 } else { 0.0 }
 }
 
 /// Where the cards end in landscape: at the bottom, or above the open windows.
-fn cards_end(state: &State) -> f32 {
+pub fn cards_end(state: &State) -> f32 {
     let end = state.size.1 - 52.0;
     let area = &state.tasks.area;
     let above = area.top - LABEL - 14.0;
@@ -354,7 +381,7 @@ fn cards(state: &State, p: &mut Painter<'_>, layout: &Layout, top: f32) {
     let theme = p.res.theme.clone();
     let (x, width) = layout.column;
     let media = state.media.as_ref().filter(|_| state.config.show_media);
-    let needed = cards_height(state);
+    let needed = cards_height(state) + state.notices.rows.pos * notices::ROW;
     let mut y = if layout.portrait {
         let free = state.favorites_place().0 - top - needed;
         if free < -4.0 && media.is_none() {
@@ -369,6 +396,12 @@ fn cards(state: &State, p: &mut Painter<'_>, layout: &Layout, top: f32) {
     } else {
         cards_end(state) + 8.0
     };
+
+    for group in state.notices.visible() {
+        let top = y + group.place.pos * notices::ROW;
+        notice(state, group, p, x, top, width);
+    }
+    y += state.notices.rows.pos * notices::ROW;
 
     for (i, card) in state.cards.iter().enumerate() {
         if y + 60.0 > bottom {
@@ -473,6 +506,88 @@ fn cards(state: &State, p: &mut Painter<'_>, layout: &Layout, top: f32) {
     {
         media_card(state, media, p, x, y, width);
     }
+}
+
+/// The latest notification of an application.
+fn notice(state: &State, group: &Group, p: &mut Painter<'_>, x: f32, y: f32, width: f32) {
+    let theme = p.res.theme.clone();
+    let (alpha, shift) = (p.alpha, p.shift.0);
+    p.alpha *= group.opacity(width);
+    p.shift.0 += group.offset.pos;
+    let middle = y + 32.0;
+    let target = Target::Notice(group.key.clone());
+    let close = Target::CloseNotice(group.key.clone());
+    let glow = theme.text.fade(state.glow(Host::Home, &target));
+    p.fill(x - ROW_PAD, y, width + 2.0 * ROW_PAD, 64.0, 18.0, glow);
+    let place = [x - ROW_PAD, y, width + 2.0 * ROW_PAD, 64.0];
+    p.hit(place[0], place[1], place[2], place[3], target.clone());
+
+    if let Some(app) = &group.app {
+        p.app_icon(app, x + 24.0, middle, 44.0, 1.0);
+    } else {
+        let tile = theme.text.fade(0.14);
+        p.fill(x + 2.0, middle - 22.0, 44.0, 44.0, 13.0, tile);
+        p.symbol(Symbol::Bell, x + 24.0, middle, 24.0, theme.text);
+    }
+
+    let mut right = x + width;
+    // For a mouse, which has no swipe.
+    let hovered = state
+        .hover
+        .as_ref()
+        .is_some_and(|(host, at)| *host == Host::Home && (*at == target || *at == close));
+    if hovered {
+        let color = theme.text.fade(0.65);
+        p.symbol(Symbol::Close, right - 20.0, middle, 20.0, color);
+        p.hit(right - 44.0, middle - 28.0, 52.0, 56.0, close);
+        right -= 52.0;
+    }
+    let minutes = state.now.saturating_duration_since(group.at).as_secs() / 60;
+    let age = match minutes {
+        0 => fl!("now"),
+        1..60 => fl!("minutes", count = minutes),
+        _ => fl!("hours", count = (minutes / 60)),
+    };
+    let small = style(14.0, 400, theme.text.fade(0.7));
+    let scale = p.res.scale;
+    let age_width = p.res.fonts.run(&age, 14.0 * scale, 400, None).width / scale;
+    let age_left = right - age_width;
+    p.text(&age, age_left, middle - 11.0, small, Align::Left, None);
+    let mut detail_end = right;
+    if group.count() > 1 {
+        let count = group.count().to_string();
+        let badge = (count.len() as f32 * 8.0 + 13.0).max(22.0);
+        p.fill(right - badge, middle + 3.0, badge, 22.0, 11.0, theme.accent);
+        let count_style = style(13.0, 700, theme.on_accent);
+        let center = right - badge / 2.0;
+        p.text(
+            &count,
+            center,
+            middle + 14.0,
+            count_style,
+            Align::Center,
+            None,
+        );
+        detail_end -= badge + 12.0;
+    }
+    let left = x + 64.0;
+    p.text(
+        &group.title,
+        left,
+        middle - 11.0,
+        style(19.0, 600, theme.text),
+        Align::Left,
+        Some(right - age_width - 14.0 - left),
+    );
+    p.text(
+        &group.detail,
+        left,
+        middle + 13.0,
+        style(15.0, 400, theme.text.fade(0.75)),
+        Align::Left,
+        Some(detail_end - left),
+    );
+    (p.alpha, p.shift.0) = (alpha, shift);
 }
 
 fn file_name(path: &std::path::Path) -> String {
@@ -659,7 +774,10 @@ fn row(state: &State, p: &mut Painter<'_>, rows: (f32, f32), row: &Row<'_>) {
         Some(fl!("opening"))
     } else if state.editing {
         None
-    } else if let Some(notice) = latest {
+    } else if let Some(notice) = latest.filter(|_| {
+        // Beside the clock it can be read already.
+        !state.notices.visible().any(|group| group.key == row.app.id)
+    }) {
         Some(notice.summary.clone())
     } else {
         media.map(|media| match media.artist.as_str() {
