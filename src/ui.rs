@@ -302,8 +302,8 @@ pub struct State {
     pub media: Option<Media>,
     /// The application that plays, and its window.
     player: (Option<Arc<App>>, Option<u32>),
-    /// The window in front when it started to play.
-    source: Option<u32>,
+    /// Remembers which window plays.
+    source: player::Memory,
     /// The player was asked to show its window at this time.
     raised: Option<Instant>,
     unread: Vec<Notice>,
@@ -418,7 +418,7 @@ impl State {
             clock_24h: config::clock_24h(),
             media: None,
             player: (None, None),
-            source: None,
+            source: player::Memory::default(),
             raised: None,
             unread: Vec::new(),
             notices: Notices::new(),
@@ -561,17 +561,16 @@ impl State {
     }
 
     pub fn set_media(&mut self, media: Option<Media>) {
-        let playing = |media: &Option<Media>| media.as_ref().is_some_and(|media| media.playing);
-        if playing(&media) && !playing(&self.media) {
-            self.source = self.tasks.active();
-        }
+        let active = self.tasks.active();
+        self.source
+            .update(media.as_ref(), &self.all, &self.tasks.all, active);
         self.media = media;
         self.find_player();
     }
 
     fn find_player(&mut self) {
         self.player = self.media.as_ref().map_or((None, None), |media| {
-            let (app, window) = player::find(media, &self.all, &self.tasks.all, self.source);
+            let (app, window) = self.source.find(media, &self.all, &self.tasks.all);
             (app.cloned(), window)
         });
         // The window came after a call to the player, or it was found at last.

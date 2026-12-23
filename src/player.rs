@@ -4,7 +4,7 @@
 //!
 //! A player on the bus says little about itself, and browsers only that they are a browser. The process that owns the
 //! bus name says more. Which of several windows of a browser plays is told by their titles, which contain the title of
-//! what plays as long as its tab is in front.
+//! what plays as long as its tab is in front. Not every page does that, and tabs change, so the window is remembered.
 
 use crate::apps::{App, browser, fold, web_browser};
 use crate::services::Media;
@@ -71,14 +71,110 @@ fn unit_name(cgroup: &str) -> Option<String> {
     Some(parts.last()?.replace("\\x2d", "-")).filter(|id| !id.is_empty())
 }
 
-/// The application of a player and its window, if it has one. `tasks` has the window used last first. `source` is the
-/// window that was in front when the player started.
-pub fn find<'a>(
+/// Remembers which window plays.
+#[derive(Debug, Default)]
+pub struct Memory {
+    player: String,
+    title: String,
+    playing: bool,
+    window: Option<u32>,
+}
+
+impl Memory {
+    /// Something about the player changed. `active` is the window in front.
+    pub fn update(
+        &mut self,
+        media: Option<&Media>,
+        apps: &[Arc<App>],
+        tasks: &[Task],
+        active: Option<u32>,
+    ) {
+        let Some(media) = media else {
+            // Between two videos a browser may have no player for a moment.
+            self.playing = false;
+            return;
+        };
+        if media.player != self.player {
+            *self = Self::default();
+            self.player.clone_from(&media.player);
+        }
+        let starts = media.playing && !self.playing;
+        let other = media.title != self.title;
+        let (_, windows) = windows(media, apps, tasks);
+        let open = |id: Option<u32>| id.filter(|id| windows.iter().any(|task| task.id == *id));
+        let known = open(self.window);
+        // To go on with the same video is no hint: that also works from the home view and from the panel.
+        if other || known.is_none() {
+            self.window = similar(&media.title, &windows)
+                .or_else(|| open(active.filter(|_| starts)))
+                .or(known);
+        }
+        self.title.clone_from(&media.title);
+        self.playing = media.playing;
+    }
+
+    /// The application of a player and its window, if it has one. `tasks` has the window used last first.
+    pub fn find<'a>(
+        &mut self,
+        media: &Media,
+        apps: &'a [Arc<App>],
+        tasks: &'a [Task],
+    ) -> (Option<&'a Arc<App>>, Option<u32>) {
+        let (app, windows) = windows(media, apps, tasks);
+        let title = fold(&media.title);
+        let title = title.trim();
+        let plays = |task: &&&Task| title.chars().count() > 2 && fold(&task.title).contains(title);
+        let known = |task: &&&Task| Some(task.id) == self.window;
+        let sure = windows
+            .iter()
+            .filter(plays)
+            .find(known)
+            .or_else(|| windows.iter().find(plays));
+        let window = sure
+            .or_else(|| windows.iter().find(known))
+            .or_else(|| windows.first())
+            .copied();
+        if let Some(task) = sure {
+            self.window = Some(task.id);
+        }
+        // The window may belong to a web application, which is the better answer then.
+        let app = window.and_then(|task| task.app.as_ref()).or(app);
+        (app, window.map(|task| task.id))
+    }
+}
+
+/// The window that shares the most words with a title: at least two, half of them, and more than any other window.
+fn similar(title: &str, windows: &[&Task]) -> Option<u32> {
+    let words = |text: &str| -> Vec<String> {
+        let mut words: Vec<_> = fold(text)
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        words.sort();
+        words.dedup();
+        words
+    };
+    let title = words(title);
+    let mut ranked: Vec<_> = windows
+        .iter()
+        .map(|task| {
+            let other = words(&task.title);
+            (title.iter().filter(|word| other.contains(word)).count(), task.id)
+        })
+        .collect();
+    ranked.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+    let (count, id) = *ranked.first()?;
+    let next = ranked.get(1).map_or(0, |(count, _)| *count);
+    (count >= 2 && count * 2 >= title.len() && count > next).then_some(id)
+}
+
+/// The application of a player and all windows it may play in, the likely ones first.
+fn windows<'a>(
     media: &Media,
     apps: &'a [Arc<App>],
     tasks: &'a [Task],
-    source: Option<u32>,
-) -> (Option<&'a Arc<App>>, Option<u32>) {
+) -> (Option<&'a Arc<App>>, Vec<&'a Task>) {
     let app = media.names().find_map(|name| {
         let best = |rank: &dyn Fn(&App) -> u8| {
             let ranked = apps.iter().map(|app| (rank(app), app));
@@ -106,18 +202,8 @@ pub fn find<'a>(
     };
     // Web applications run in the process of their browser and play in its name.
     let web = |task: &&Task| family.is_some() && web_browser(&task.app_id) == family;
-    let candidates = || tasks.iter().filter(own).chain(tasks.iter().filter(web));
-
-    let title = fold(&media.title);
-    let title = title.trim();
-    let plays = |task: &&Task| title.chars().count() > 2 && fold(&task.title).contains(title);
-    let window = candidates()
-        .find(plays)
-        .or_else(|| candidates().find(|task| Some(task.id) == source))
-        .or_else(|| candidates().next());
-    // The window may belong to a web application, which is the better answer then.
-    let app = window.and_then(|task| task.app.as_ref()).or(app);
-    (app, window.map(|task| task.id))
+    let windows = tasks.iter().filter(own).chain(tasks.iter().filter(web));
+    (app, windows.collect())
 }
 
 #[cfg(test)]
@@ -178,7 +264,11 @@ mod tests {
 
     fn found(media: &Media, tasks: &Tasks, source: Option<u32>) -> (String, Option<u32>) {
         let apps = apps();
-        let (app, window) = find(media, &apps, &tasks.all, source);
+        let mut memory = Memory {
+            window: source,
+            ..Memory::default()
+        };
+        let (app, window) = memory.find(media, &apps, &tasks.all);
         (app.map(|app| app.id.clone()).unwrap_or_default(), window)
     }
 
@@ -201,6 +291,59 @@ mod tests {
         assert_eq!(found(&other, &tasks, None).1, last.map(|task| task.id));
         // A window that has nothing to do with it was in front.
         assert_ne!(found(&other, &tasks, Some(9)).1, Some(9));
+    }
+
+    #[test]
+    fn the_window_that_plays_is_remembered() {
+        let apps = apps();
+        let mut memory = Memory::default();
+        let playing = |title: &str, playing| Media {
+            playing,
+            player: "p".into(),
+            ..media(title, ["brave-browser", "Brave"], &["brave"])
+        };
+        let tasks = windows(&[("brave-browser", "Stream - Brave"), ("brave-browser", "News - Brave")]);
+        let mut step = |media: Option<Media>, tasks: &Tasks, active| {
+            memory.update(media.as_ref(), &apps, &tasks.all, active);
+            media.and_then(|media| memory.find(&media, &apps, &tasks.all).1)
+        };
+        // The page does not show the title. It started in window 1.
+        assert_eq!(step(Some(playing("Film", true)), &tasks, Some(1)), Some(1));
+        // Paused and started again from the panel, with the other window or none in front.
+        for active in [Some(2), None] {
+            assert_eq!(step(Some(playing("Film", false)), &tasks, active), Some(1));
+            assert_eq!(step(Some(playing("Film", true)), &tasks, active), Some(1));
+        }
+        // The next video starts by itself.
+        assert_eq!(step(Some(playing("Second", true)), &tasks, Some(2)), Some(1));
+        assert_eq!(step(None, &tasks, Some(2)), None);
+        // Something else is started in the other window.
+        assert_eq!(step(Some(playing("Third", true)), &tasks, Some(2)), Some(2));
+        // The title shows it, and another tab is opened then.
+        let shows = windows(&[("brave-browser", "Fourth - Brave"), ("brave-browser", "News - Brave")]);
+        assert_eq!(step(Some(playing("Fourth", true)), &shows, Some(2)), Some(1));
+        assert_eq!(step(Some(playing("Fourth", true)), &tasks, Some(2)), Some(1));
+        // Its window is closed.
+        let mut closed = windows(&[("brave-browser", "Stream - Brave"), ("brave-browser", "News - Brave")]);
+        closed.all.retain(|task| task.id == 2);
+        assert_eq!(step(Some(playing("Fourth", true)), &closed, None), Some(2));
+    }
+
+    #[test]
+    fn similar_titles() {
+        let find = |title: &str, list: &[(&str, &str)]| {
+            let tasks = windows(list);
+            similar(title, &tasks.all.iter().collect::<Vec<_>>())
+        };
+        let list = [
+            ("b", "Watch Blue Sky Episode 5 - Stream - Brave"),
+            ("b", "News - Brave"),
+        ];
+        assert_eq!(find("Episode 5 - Blue Sky", &list), Some(1));
+        assert_eq!(find("Brave is playing media", &list), None);
+        assert_eq!(find("", &list), None);
+        let twice = [("b", "Blue Sky 1"), ("b", "Blue Sky 2")];
+        assert_eq!(find("Blue Sky", &twice), None);
     }
 
     #[test]
