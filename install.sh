@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs foregroundd: priority for the application in front, memory settings and quiet system chores.
+# Installs foregroundd: priority for the application in front.
 #   install.sh               from the PC: copies everything to the tablet and installs it there
 #   install.sh --uninstall   from the PC: removes it again and puts all values back
 #   install.sh --here [--uninstall]   on the tablet itself, or inside its image
@@ -21,7 +21,7 @@ if [ "${2:-}" = --uninstall ]; then
   live && systemctl disable --now foregroundd.service 2>/dev/null || true
   rm -f /etc/systemd/system/graphical.target.wants/foregroundd.service /etc/systemd/system/foregroundd.service /usr/local/libexec/foregroundd /etc/foreground.conf
   (cd "$X/system" && find . -type f) | while read -r f; do rm -f "/$f"; rmdir --ignore-fail-on-non-empty "$(dirname "/$f")" 2>/dev/null || true; done
-  reload; echo "FOREGROUND_REMOVED (memory settings go back at the next start)"; exit 0
+  reload; echo "FOREGROUND_REMOVED"; exit 0
 fi
 install -d /usr/local/libexec
 # A running program cannot be overwritten, but it can be replaced.
