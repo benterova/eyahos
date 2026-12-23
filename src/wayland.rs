@@ -818,7 +818,11 @@ impl App {
             let end = text.len() as i32;
             input.set_surrounding_text(text.to_owned(), end, end);
         }
-        input.set_cursor_rectangle(100, 40, 1, 32);
+        // The name of an application is edited after a tap on something else. The compositor opens the keyboard for a field
+        // that answers a tap, unless it is told that the cursor is in another place.
+        if !self.ui.state.renaming() {
+            input.set_cursor_rectangle(100, 40, 1, 32);
+        }
         input.commit();
         composing.enabled = true;
         text.clone_into(&mut composing.sent);

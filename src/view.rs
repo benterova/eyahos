@@ -1070,7 +1070,11 @@ fn menu(state: &State, p: &mut Painter<'_>, host: Host, size: (f32, f32)) {
     let header = if has_title { 62.0 } else { 8.0 };
     let field = if menu.rename.is_some() { 64.0 } else { 0.0 };
     let height = header + field + menu.items.len() as f32 * MENU_ROW + 10.0;
-    let (x, y, from) = place_menu(menu.anchor, height, size, state.layout().left);
+    let (x, mut y, from) = place_menu(menu.anchor, height, size, state.layout().left);
+    if menu.rename.is_some() {
+        // The on-screen keyboard covers the lower half.
+        y = y.min(size.1 * 0.5 - height).max(48.0);
+    }
 
     p.hit(0.0, 0.0, size.0, size.1, Target::Outside);
     // It comes out of the row it belongs to.

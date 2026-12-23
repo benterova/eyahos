@@ -2209,7 +2209,7 @@ impl State {
         }
     }
 
-    fn renaming(&self) -> bool {
+    pub fn renaming(&self) -> bool {
         self.menu.as_ref().is_some_and(|menu| menu.rename.is_some())
     }
 
