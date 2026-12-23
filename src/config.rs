@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::order;
 use cosmic_config::{
     Config, ConfigGet, CosmicConfigEntry, cosmic_config_derive::CosmicConfigEntry,
 };
@@ -116,14 +117,7 @@ impl HomeConfig {
 
     /// Puts the favourites that are on screen into the order of `shown`. Those that are not installed keep their places.
     pub fn reorder(&mut self, shown: &[String]) {
-        let mut order = shown.iter();
-        for favorite in &mut self.favorites {
-            if shown.contains(favorite)
-                && let Some(next) = order.next()
-            {
-                favorite.clone_from(next);
-            }
-        }
+        self.favorites = order::merge(&self.favorites, shown);
     }
 }
 

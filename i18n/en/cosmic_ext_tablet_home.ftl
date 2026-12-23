@@ -49,6 +49,7 @@ pin = Add to home
 unpin = Remove from home
 home-full = Home is full
 rename = Rename
+reorder = Reorder
 hide = Hide
 show = Show again
 done = Done

@@ -10,6 +10,7 @@ mod config;
 mod icons;
 mod localize;
 mod notices;
+mod order;
 mod paint;
 mod player;
 mod scrub;

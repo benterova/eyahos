@@ -857,7 +857,18 @@ fn favorites(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32, me
         p.alpha = alpha * (1.0 - dim);
         if state.editing {
             let lifted = is_dragged(app);
-            let strength = if lifted { 0.24 } else { 0.08 };
+            let strength = if lifted { 0.16 } else { 0.08 };
+            if lifted {
+                // The rows below it must not shine through.
+                p.fill(
+                    x - ROW_PAD,
+                    y + 2.0,
+                    right - x + 2.0 * ROW_PAD,
+                    height - 4.0,
+                    18.0,
+                    theme.card,
+                );
+            }
             p.fill(
                 x - ROW_PAD,
                 y + 2.0,
@@ -881,13 +892,10 @@ fn favorites(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32, me
         );
         if state.editing {
             let middle = y + height / 2.0;
-            p.symbol(
-                Symbol::Grip,
-                right - 16.0,
-                middle,
-                24.0,
-                theme.text.fade(0.6),
-            );
+            let grip = Target::Grip(i);
+            let strong = is_dragged(app) || state.hovered(Host::Home, &grip);
+            let color = theme.text.fade(if strong { 1.0 } else { 0.75 });
+            p.symbol(Symbol::Grip, right - 16.0, middle, 28.0, color);
             p.fill(
                 right - 78.0,
                 middle - 14.0,
@@ -897,7 +905,9 @@ fn favorites(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32, me
                 theme.text.fade(0.16),
             );
             p.symbol(Symbol::Minus, right - 64.0, middle, 20.0, theme.text);
-            p.hit(right - 90.0, y, 52.0, height, Target::Remove(i));
+            p.hit(right - 90.0, y, 50.0, height, Target::Remove(i));
+            // The alphabet is not there now, so the handle may take some of its room.
+            p.hit(right - 40.0, y, 76.0, height, grip);
         }
     }
     p.alpha = alpha;

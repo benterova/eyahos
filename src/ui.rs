@@ -13,6 +13,7 @@ use crate::config::{self, HomeConfig};
 use crate::fl;
 use crate::icons::Symbol;
 use crate::notices::{self, Notices};
+use crate::order;
 use crate::paint::{Resources, Theme};
 use crate::player;
 use crate::scrub::Strip;
@@ -47,6 +48,8 @@ pub const RAISED: f32 = 18.0;
 pub const CELL: f32 = 64.0;
 pub const GRID_TOP: f32 = 104.0;
 const SECTION_GAP: f32 = 14.0;
+/// Height of the zone at the bottom where the gesture for the home screen starts.
+const HOME_EDGE: f32 = 24.0;
 /// Width of the zone at the edge that belongs to the alphabet.
 pub const STRIP_ZONE: f32 = 52.0;
 
@@ -85,6 +88,8 @@ pub enum Target {
     /// Anything behind an open menu.
     Outside,
     Remove(usize),
+    /// The handle of a favourite that is being arranged.
+    Grip(usize),
     Done,
     SearchField,
     ClearSearch,
@@ -332,6 +337,7 @@ pub struct State {
     /// The row that is pulled aside, and how far.
     pub pulled: Option<(Target, Spring)>,
     pub editing: bool,
+    /// The favourite that follows the finger, and where the finger wants its upper edge.
     pub dragged: Option<(String, f32)>,
     pub press: Option<Press>,
     feedback: Vec<Feedback>,
@@ -611,11 +617,23 @@ impl State {
     /// Top of the first favourite and the distance between them.
     pub fn favorites_place(&self) -> (f32, f32) {
         let (_, h) = self.size;
-        let count = self.favorites.len().max(1) as f32;
-        let row = FAVORITE.min((h - 48.0) / count).max(52.0);
-        let extra = if self.editing { row } else { 0.0 };
-        let block = row * count + extra;
-        let top = if self.layout().portrait {
+        let mut count = self.favorites.len().max(1) as f32;
+        let mut least = 52.0;
+        if self.editing {
+            // The button below the rows has to fit, too.
+            count += 1.0;
+            least = 48.0;
+        }
+        let portrait = self.layout().portrait;
+        let room = if portrait {
+            // Many rows get closer together before they cover the clock.
+            h - 44.0 - view::clock_end(self) - 12.0
+        } else {
+            h - 48.0
+        };
+        let row = FAVORITE.min(room / count).max(least);
+        let block = row * count;
+        let top = if portrait {
             // Low, where the thumb is.
             h - 44.0 - block
         } else {
@@ -640,6 +658,10 @@ impl State {
         self.places
             .retain(|id, _| favorites.iter().any(|app| app.id == *id));
         for (i, app) in self.favorites.iter().enumerate() {
+            // This one is where the finger is.
+            if self.dragged.as_ref().is_some_and(|(id, _)| *id == app.id) {
+                continue;
+            }
             let target = top + i as f32 * row;
             let place = self
                 .places
@@ -659,6 +681,9 @@ impl State {
         self.name_tasks();
         self.sort_out();
         self.place_favorites(false);
+        if let Some((_, top)) = self.dragged {
+            self.reorder(top);
+        }
         self.find();
     }
 
@@ -670,9 +695,7 @@ impl State {
             .cloned()
             .collect();
         self.sections = apps::sections(&self.apps);
-        self.favorites = self
-            .config
-            .favorites
+        self.favorites = order::unique(&self.config.favorites)
             .iter()
             .filter_map(|id| self.all.iter().find(|app| app.id == *id))
             .cloned()
@@ -775,6 +798,7 @@ impl State {
     // Sizes
 
     pub fn resize(&mut self, host: Host, size: (f32, f32)) {
+        self.abandon_drag();
         match host {
             Host::Home => {
                 self.size = size;
@@ -851,6 +875,9 @@ impl State {
     }
 
     fn move_sheet(&mut self, open: bool, speed: f32) {
+        if open && self.editing {
+            self.stop_editing();
+        }
         self.sheet.target = if open { 0.0 } else { self.sheet_size.1 };
         if speed != 0.0 {
             self.sheet.vel = speed.clamp(-6000.0, 6000.0);
@@ -888,7 +915,7 @@ impl State {
         self.show_list(false);
         self.move_sheet(false, 0.0);
         self.editing = false;
-        self.dragged = None;
+        self.abandon_drag();
         self.press = None;
         self.scrub = None;
         self.selected = None;
@@ -1271,6 +1298,9 @@ impl State {
             items.push(item(fl!("home-full"), Symbol::Pin, MenuAction::Nothing));
         }
         items.push(item(fl!("rename"), Symbol::Edit, MenuAction::Rename));
+        if self.favorites.len() > 1 && self.favorites.iter().any(|f| f.id == app.id) {
+            items.push(item(fl!("reorder"), Symbol::Grip, MenuAction::EditHome));
+        }
         if !self.config.is_hidden(&app.id) {
             items.push(item(fl!("hide"), Symbol::Hide, MenuAction::Hide));
         }
@@ -1518,6 +1548,11 @@ impl State {
         let y = y - self.inset_of(host);
         // One finger at a time, and the last one counts. The end of an earlier touch may never have arrived, for example
         // because the compositor took it for a gesture. Waiting for it would make the screen deaf.
+        let dragging = self.dragged.is_some();
+        if dragging {
+            // The palm of the hand may touch the screen, too. The row stays where it was brought.
+            self.drop_dragged();
+        }
         self.cancel();
         let target = self.hit(host, x, y).map(|hit| hit.target.clone());
         let mut mode = Mode::Pending;
@@ -1550,6 +1585,14 @@ impl State {
         } else if target == Some(Target::Alphabet) && !self.sections.is_empty() {
             mode = Mode::Scrub;
             self.start_scrub(host, x, y);
+        } else if let Some(Target::Grip(i)) = target
+            && let Some(lifted) = self.lift(i, y)
+        {
+            // There is nothing else to do with a handle, so it does not wait for a movement.
+            mode = lifted;
+        } else if dragging {
+            // Nor does it press anything.
+            mode = Mode::Over;
         }
         let mut velocity = Velocity::default();
         velocity.push(self.touched, x, y);
@@ -1702,14 +1745,17 @@ impl State {
         let mode = if self.menu.is_some() {
             Mode::Over
         } else if self.editing {
-            match &target {
-                Some(Target::Favorite(i)) if vertical => {
-                    let id = self.favorites[*i].id.clone();
-                    let top = self.places.get(&id).map_or(start.1, |place| place.pos);
-                    self.dragged = Some((id, top));
-                    Mode::Reorder {
-                        grab: start.1 - top,
-                    }
+            match target {
+                // The compositor leaves this gesture to the home screen when that is in front already.
+                _ if vertical
+                    && dy < 0.0
+                    && start.1 > self.size.1 + self.below - HOME_EDGE =>
+                {
+                    self.stop_editing();
+                    Mode::Over
+                }
+                Some(Target::Favorite(i) | Target::Remove(i)) => {
+                    self.lift(i, start.1).unwrap_or(Mode::Over)
                 }
                 _ => Mode::Over,
             }
@@ -1765,37 +1811,67 @@ impl State {
         }
     }
 
+    fn stop_editing(&mut self) {
+        self.editing = false;
+        self.place_favorites(false);
+    }
+
+    /// Takes hold of a favourite. `y` is where the finger touched it.
+    fn lift(&mut self, index: usize, y: f32) -> Option<Mode> {
+        let id = self.favorites.get(index)?.id.clone();
+        let place = self.places.get_mut(&id)?;
+        let top = place.pos;
+        place.hold(top);
+        self.dragged = Some((id, top));
+        Some(Mode::Reorder { grab: y - top })
+    }
+
     /// Puts the dragged favourite where the finger is. The others make room.
     fn reorder(&mut self, top: f32) {
         let (first, row) = self.favorites_place();
-        let Some((id, place)) = &mut self.dragged else {
+        let Some((id, wanted)) = &mut self.dragged else {
+            return;
+        };
+        *wanted = top;
+        // It may have been uninstalled in the meantime.
+        let Some(from) = self.favorites.iter().position(|app| app.id == *id) else {
             return;
         };
         let last = first + (self.favorites.len() - 1) as f32 * row;
-        *place = if top < first {
+        let place = if top < first {
             first + rubber_band(top - first, 60.0)
         } else if top > last {
             last + rubber_band(top - last, 60.0)
         } else {
             top
         };
-        let place = *place;
-        let Some(from) = self.favorites.iter().position(|app| app.id == *id) else {
-            return;
-        };
-        let to = (((place - first) / row).round().max(0.0) as usize).min(self.favorites.len() - 1);
         if let Some(spring) = self.places.get_mut(id) {
             spring.hold(place);
         }
+        let to = order::slot(place, first, row, self.favorites.len(), from);
         if from != to {
-            let app = self.favorites.remove(from);
-            self.favorites.insert(to, app);
+            order::shift(&mut self.favorites, from, to);
             self.place_favorites(false);
         }
-        if let Some((id, _)) = &self.dragged
-            && let Some(spring) = self.places.get_mut(id)
-        {
-            spring.hold(place);
+    }
+
+    /// Lets go of the dragged favourite and returns to the order that is saved.
+    fn abandon_drag(&mut self) {
+        if self.dragged.take().is_some() {
+            self.sort_out();
+        }
+    }
+
+    /// Leaves the dragged favourite at its new place and saves the order.
+    fn drop_dragged(&mut self) {
+        self.dragged = None;
+        let shown: Vec<_> = self.favorites.iter().map(|app| app.id.clone()).collect();
+        let before = order::unique(&self.config.favorites);
+        self.config.reorder(&shown);
+        if self.config.favorites == before {
+            self.place_favorites(false);
+        } else {
+            self.save();
         }
     }
 
@@ -1870,12 +1946,7 @@ impl State {
                     self.effects.push(Effect::Close(id));
                 }
             }
-            Mode::Reorder { .. } => {
-                self.dragged = None;
-                let order: Vec<_> = self.favorites.iter().map(|app| app.id.clone()).collect();
-                self.config.reorder(&order);
-                self.save();
-            }
+            Mode::Reorder { .. } => self.drop_dragged(),
         }
     }
 
@@ -1937,8 +2008,8 @@ impl State {
             Mode::Notice(key) => _ = self.notices.drop(&key, 0.0, f32::MAX),
             Mode::Task(id) => _ = self.tasks.drop_card(id, f32::MAX, self.now),
             Mode::Reorder { .. } => {
-                self.dragged = None;
-                self.save();
+                self.abandon_drag();
+                self.place_favorites(false);
             }
             Mode::Menu => self.close_menu(false),
             Mode::Pending | Mode::Over => {}
@@ -1951,6 +2022,9 @@ impl State {
 
     /// The right mouse button does what holding a finger does.
     pub fn right_click(&mut self, host: Host, x: f32, y: f32) {
+        if self.editing {
+            return;
+        }
         self.press = None;
         self.down(host, None, x, y);
         if self
@@ -1964,7 +2038,7 @@ impl State {
     }
 
     pub fn wheel(&mut self, host: Host, x: f32, y: f32, delta: f32) {
-        if self.menu.is_some() || self.press.is_some() {
+        if self.menu.is_some() || self.press.is_some() || self.editing {
             return;
         }
         match host {
@@ -1991,7 +2065,16 @@ impl State {
         let Some(press) = &mut self.press else { return };
         press.mode = Mode::Over;
         let (host, target, (x, y)) = (press.host, press.target.clone(), press.start);
-        if self.menu.is_some() || self.editing {
+        if self.menu.is_some() {
+            return;
+        }
+        if self.editing {
+            if let Some(Target::Favorite(i)) = target
+                && let Some(lifted) = self.lift(i, y)
+                && let Some(press) = &mut self.press
+            {
+                press.mode = lifted;
+            }
             return;
         }
         // The menu keeps clear of the finger.
@@ -2026,7 +2109,7 @@ impl State {
                     self.open(app);
                 }
             }
-            Some(Target::Alphabet | Target::MenuBody | Target::SheetHeader) => {}
+            Some(Target::Alphabet | Target::MenuBody | Target::SheetHeader | Target::Grip(_)) => {}
             Some(Target::Media(command)) => self.effects.push(Effect::Media(command)),
             Some(Target::RowMedia) => self.effects.push(Effect::Media(MediaCommand::PlayPause)),
             Some(Target::OpenPlayer) => self.open_player(),
@@ -2094,10 +2177,7 @@ impl State {
                     self.save();
                 }
             }
-            Some(Target::Done) => {
-                self.editing = false;
-                self.place_favorites(false);
-            }
+            Some(Target::Done) => self.stop_editing(),
             Some(Target::SearchField) => {
                 // Ask again even if the field has the focus: the keyboard may have been closed.
                 self.focus = Focus::None;
@@ -2109,8 +2189,7 @@ impl State {
             }
             None => {
                 if self.editing {
-                    self.editing = false;
-                    self.place_favorites(false);
+                    self.stop_editing();
                 } else if host == Host::Home {
                     self.show_list(false);
                 }
@@ -2600,5 +2679,190 @@ mod tests {
         assert!(!state.apps.iter().any(is_web) && !state.favorites.iter().any(is_web));
         // Search still finds it.
         assert!(state.all.iter().any(is_web));
+    }
+
+    /// Four favourites that are being arranged, where the view would put them.
+    fn arranging() -> State {
+        use crate::apps::tests::installed;
+        let mut state = state();
+        let names = ["a", "b", "c", "d"];
+        state.config.favorites = names.map(String::from).to_vec();
+        state.set_apps(names.map(|id| Arc::new(installed(id, id, None))).to_vec());
+        state.editing = true;
+        state.place_favorites(true);
+        state.hits[0].clear();
+        let (top, row) = state.favorites_place();
+        for i in 0..names.len() {
+            let y = top + i as f32 * row;
+            let hit = |x, w, target| Hit {
+                x,
+                y,
+                w,
+                h: row,
+                target,
+            };
+            state.hits[0].push(hit(800.0, 400.0, Target::Favorite(i)));
+            state.hits[0].push(hit(1160.0, 76.0, Target::Grip(i)));
+        }
+        state
+    }
+
+    fn shown(state: &State) -> String {
+        state.favorites.iter().map(|app| app.id.as_str()).collect()
+    }
+
+    /// The middle of a row.
+    fn middle(state: &State, i: usize) -> f32 {
+        let (top, row) = state.favorites_place();
+        top + (i as f32 + 0.5) * row
+    }
+
+    #[test]
+    fn the_menu_of_a_favourite_leads_to_arranging() {
+        let mut state = state_with_apps();
+        hold(&mut state);
+        let items = &state.menu.as_ref().unwrap().items;
+        let at = items.iter().position(|i| i.action == MenuAction::EditHome);
+        state.moved(
+            Host::Home,
+            Some(0),
+            700.0,
+            130.0 + 48.0 * at.unwrap() as f32,
+        );
+        state.up(Some(0));
+        assert!(state.editing && done(&mut state).is_empty());
+        state.go_home(false);
+        assert!(!state.editing);
+        // There is nothing to arrange with a single one.
+        state.config.unpin("brave-abcd-Default");
+        state.sort_out();
+        let app = state.favorites[0].clone();
+        let items = state.app_menu(&app);
+        assert!(items.iter().all(|i| i.action != MenuAction::EditHome));
+    }
+
+    #[test]
+    fn a_handle_moves_a_row_with_the_finger() {
+        let mut state = arranging();
+        let (from, to) = (middle(&state, 0), middle(&state, 3));
+        state.down(Host::Home, Some(0), 1180.0, from);
+        assert!(state.dragged.is_some());
+        // It follows from the first pixel on, whatever the direction.
+        let place = state.places["a"].pos;
+        state.moved(Host::Home, Some(0), 1190.0, from + 3.0);
+        assert_eq!(state.places["a"].pos, place + 3.0);
+        state.moved(Host::Home, Some(0), 1190.0, to - 5.0);
+        assert_eq!(shown(&state), "bcda");
+        // The others move, and a finger that rests costs nothing after that.
+        let start = Instant::now();
+        assert!(state.tick(start));
+        let mut steps = (1..200).map(|i| start + Duration::from_millis(11 * i));
+        assert!(steps.any(|at| !state.tick(at)));
+        assert_eq!(state.places["a"].pos, place + to - from - 5.0);
+        assert_eq!(state.next_wake(), None);
+        state.up(Some(0));
+        assert_eq!(state.config.favorites, ["b", "c", "d", "a"]);
+        assert!(state.editing && state.dragged.is_none());
+    }
+
+    #[test]
+    fn holding_a_row_lifts_it_when_arranging() {
+        let mut state = arranging();
+        let y = middle(&state, 2);
+        state.down(Host::Home, None, 900.0, y);
+        state.tick(state.now + LONG_PRESS);
+        assert!(state.dragged.is_some() && state.menu.is_none());
+        state.moved(Host::Home, None, 900.0, 0.0);
+        state.up(None);
+        assert_eq!(state.config.favorites, ["c", "a", "b", "d"]);
+        // A movement in any direction does the same without waiting.
+        state.place_favorites(true);
+        let y = middle(&state, 0);
+        swipe(&mut state, (900.0, y), (1100.0, y + 70.0), false);
+        assert_eq!(state.config.favorites, ["a", "c", "b", "d"]);
+    }
+
+    #[test]
+    fn an_interrupted_drag_leaves_nothing_half_done() {
+        let begin = || {
+            let mut state = arranging();
+            let y = middle(&state, 0);
+            state.down(Host::Home, Some(0), 1180.0, y);
+            state.moved(Host::Home, Some(0), 1180.0, y + 70.0);
+            assert_eq!(shown(&state), "bacd");
+            state
+        };
+        let interrupts: [fn(&mut State); 4] = [
+            State::cancel,
+            |state| state.go_home(true),
+            |state| state.command(Command::Apps),
+            |state| state.resize(Host::Home, (800.0, 1240.0)),
+        ];
+        for interrupt in interrupts {
+            let mut state = begin();
+            interrupt(&mut state);
+            assert_eq!(shown(&state), "abcd");
+            assert_eq!(state.config.favorites, ["a", "b", "c", "d"]);
+            assert!(state.dragged.is_none() && state.press.is_none());
+        }
+        // A second finger, and its row stays where it was brought.
+        let mut state = begin();
+        state.down(Host::Home, Some(1), 100.0, 700.0);
+        assert_eq!(state.config.favorites, ["b", "a", "c", "d"]);
+        // Neither of them is a tap that ends it.
+        state.up(Some(0));
+        state.up(Some(1));
+        assert!(state.editing);
+        // The gesture for the home screen does.
+        swipe(&mut state, (640.0, 755.0), (640.0, 500.0), false);
+        assert!(!state.editing && !state.sheet_is_open());
+    }
+
+    #[test]
+    fn applications_may_change_during_a_drag() {
+        let mut state = arranging();
+        let y = middle(&state, 0);
+        state.down(Host::Home, Some(0), 1180.0, y);
+        state.moved(Host::Home, Some(0), 1180.0, y + 90.0);
+        let without = |state: &State, gone: &str| -> Vec<_> {
+            let all = state.all.iter();
+            all.filter(|app| app.id != gone).cloned().collect()
+        };
+        let apps = without(&state, "d");
+        state.set_apps(apps);
+        assert_eq!(shown(&state), "bac");
+        // The one under the finger, and then all others.
+        let apps = without(&state, "a");
+        state.set_apps(apps);
+        state.moved(Host::Home, Some(0), 1180.0, y + 95.0);
+        assert_eq!(shown(&state), "bc");
+        state.set_apps(Vec::new());
+        state.moved(Host::Home, Some(0), 1180.0, y);
+        state.up(Some(0));
+        // They are still pinned if they come back.
+        assert_eq!(state.config.favorites, ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn many_rows_and_the_button_below_them_fit() {
+        for size in [(1280.0, 768.0), (800.0, 1248.0)] {
+            let mut state = state();
+            state.resize(Host::Home, size);
+            use crate::apps::tests::installed;
+            let ids: Vec<_> = (0..30).map(|i| format!("app{i}")).collect();
+            state.set_apps(
+                ids.iter()
+                    .map(|id| Arc::new(installed(id, id, None)))
+                    .collect(),
+            );
+            state.config.favorites = ids;
+            state.sort_out();
+            state.editing = true;
+            let (top, row) = state.favorites_place();
+            let button = top + state.favorites.len() as f32 * row + 10.0;
+            assert!(button + 48.0 <= size.1, "{size:?} {button}");
+            // Nor do the rows cover the clock above them.
+            assert!(size.0 > size.1 || top > view::clock_end(&state));
+        }
     }
 }
