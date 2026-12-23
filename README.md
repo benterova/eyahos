@@ -29,7 +29,7 @@ windows are busy (80 % and 40 % of a core, plus an animation). Medians, with the
 | Terminal, start to window, ms | 588 (528 to 633) | 428 (404 to 440) |
 
 Not measured yet: sound under load with a real call, a restart of the desktop while it runs, and long use.
-`reclaim_after` and `boost_gpu_mhz` are off because they showed no clear gain.
+`reclaim_after` is off because it showed no clear gain. `boost_gpu_mhz` helps once the boost lasts as long as a flick, see PERFORMANCE.md.
 
 ## Install
 
