@@ -13,8 +13,8 @@ use crate::scrub::{BULGE, Strip};
 use crate::services::{Media, MediaCommand};
 use crate::tasks::{LABEL, RADIUS};
 use crate::ui::{
-    CELL, CardKind, Focus, GRID_TOP, Host, Layout, MenuAction, RAISED, ROW, ROW_SWIPE, STRIP_ZONE,
-    State, Target,
+    CELL, CardKind, Focus, GRID_TOP, Host, Layout, MenuAction, RAISED, RECENTS, RECENTS_HEIGHT,
+    ROW, ROW_SWIPE, STRIP_ZONE, State, Target,
 };
 
 /// The highlight of a row is this much wider on both sides.
@@ -93,6 +93,7 @@ pub fn home(state: &mut State, res: &mut Resources) -> Scene {
     } else {
         listed(state, p, &layout, 2.0 * list - 1.0, menu_open);
     }
+    recents_button(state, p, (1.0 - 2.0 * list) * (1.0 - 0.6 * menu_open));
     if !state.editing {
         p.alpha = 1.0 - 0.6 * menu_open;
         alphabet(
@@ -120,7 +121,7 @@ const DIGITS: f32 = 2.3;
 const CLOCK_TOP: f32 = 60.0;
 
 /// The height of the digits when nothing else needs the room.
-fn clock_digits(state: &State) -> f32 {
+pub fn clock_digits(state: &State) -> f32 {
     let height = state.size.1;
     if state.layout().portrait {
         (height * 0.125).clamp(60.0, 168.0)
@@ -139,10 +140,56 @@ pub fn clock_end(state: &State) -> f32 {
     CLOCK_TOP + clock_size(state)
 }
 
+/// Top and height of the digits. In landscape the clock is as high as the favourites, or above what else there is.
+pub fn clock_place(state: &State) -> (f32, f32) {
+    if state.layout().portrait {
+        return (CLOCK_TOP, clock_digits(state));
+    }
+    let rows = state.notices.rows.pos * notices::ROW;
+    let end = cards_end(state) - cards_height(state) - rows;
+    let digits = clock_digits(state)
+        .min((end - 24.0 - LINES) / DIGITS)
+        .max(56.0);
+    let block = digits * DIGITS + LINES;
+    // To the eye it ends with the text of the last line.
+    let top = state.size.1 / 2.0 - RAISED - (block - 28.0) / 2.0;
+    (top.min(end - block).max(20.0), digits)
+}
+
+/// Opens the overview of the compositor. It is only there while there is something to see in it, and on the start view.
+fn recents_button(state: &State, p: &mut Painter<'_>, alpha: f32) {
+    let alpha = alpha * state.tasks.shown.pos.clamp(0.0, 1.0);
+    if alpha <= 0.0 || state.editing {
+        return;
+    }
+    let text = p.res.theme.text;
+    let (x, y) = state.recents_place();
+    let target = Target::Recents;
+    let half = RECENTS / 2.0;
+    let zoom = 1.0 - 0.06 * state.pressed(Host::Home, &target);
+    let disc = RECENTS * zoom;
+    let strength = 0.08 + state.glow(Host::Home, &target);
+    p.alpha = alpha;
+    p.fill(
+        x - disc / 2.0,
+        y - disc / 2.0,
+        disc,
+        disc,
+        disc / 2.0,
+        text.fade(strength),
+    );
+    p.symbol(Symbol::Recents, x, y, 24.0, text.fade(0.85));
+    p.alpha = 1.0;
+    // Not while it leaves.
+    if !state.tasks.all.is_empty() {
+        let height = RECENTS_HEIGHT;
+        p.hit(x - half, y - height / 2.0, RECENTS, height, target);
+    }
+}
+
 fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32) {
     let theme = p.res.theme.clone();
     let (x, width) = layout.column;
-    let height = state.size.1;
     p.alpha = alpha;
 
     let now = jiff::ZonedDateTime::now();
@@ -154,21 +201,8 @@ fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32)
     let minute = format!("{:02}", now.minute());
 
     // Two lines of large digits. Their left edges are aligned by what is visible of them.
-    // Below them are the date and the battery. In landscape all of it is as high as the favourites, or above what
-    // else there is.
-    let (top, digits) = if layout.portrait {
-        (CLOCK_TOP, clock_digits(state))
-    } else {
-        let rows = state.notices.rows.pos * notices::ROW;
-        let end = cards_end(state) - cards_height(state) - rows;
-        let digits = clock_digits(state)
-            .min((end - 24.0 - LINES) / DIGITS)
-            .max(56.0);
-        let block = digits * DIGITS + LINES;
-        // To the eye it ends with the text of the last line.
-        let top = height / 2.0 - RAISED - (block - 28.0) / 2.0;
-        (top.min(end - block).max(20.0), digits)
-    };
+    // Below them are the date and the battery.
+    let (top, digits) = clock_place(state);
     let gap = digits * 0.15;
     let mut y = top;
     for (text, weight, color) in [(&hour, 700, theme.text), (&minute, 300, theme.text)] {

@@ -30,6 +30,11 @@ impl Strip {
         self.top + (index as f32 + 0.5) * self.pitch
     }
 
+    /// Where the last letter ends.
+    pub fn end(&self) -> f32 {
+        self.top + self.pitch * self.count as f32
+    }
+
     /// The letter at `y`. Beyond the ends it is the first or the last one.
     pub fn letter_at(&self, y: f32) -> usize {
         let index = ((y - self.top) / self.pitch).floor().max(0.0) as usize;

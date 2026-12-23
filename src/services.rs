@@ -127,6 +127,8 @@ pub enum Request {
         token: Option<String>,
     },
     Media(MediaCommand),
+    /// Open the overview of recent applications.
+    Recents,
     /// Dismiss notifications.
     Dismiss(Vec<u32>),
 }
@@ -299,6 +301,11 @@ async fn requests(
                 tokio::spawn(cosmic_launch::process::spawn(process));
             }
             Request::Media(command) => _ = media.send(command),
+            Request::Recents => {
+                if let Some(session) = session.cloned() {
+                    tokio::spawn(show_recents(session));
+                }
+            }
             Request::Dismiss(ids) => {
                 let Some(session) = session.cloned() else {
                     continue;
@@ -318,6 +325,18 @@ async fn requests(
                 });
             }
         }
+    }
+}
+
+/// Asks the compositor for its overview. An older one does not have it, and then nothing happens.
+async fn show_recents(session: Connection) {
+    const NAME: &str = "io.github.cosmic_ext.TabletCompositor";
+    const PATH: &str = "/io/github/cosmic_ext/TabletCompositor";
+    let call = session.call_method(Some(NAME), PATH, Some(NAME), "ShowRecents", &());
+    match tokio::time::timeout(std::time::Duration::from_secs(2), call).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => tracing::warn!("cannot open the overview: {err}"),
+        Err(_) => tracing::warn!("cannot open the overview: no answer"),
     }
 }
 

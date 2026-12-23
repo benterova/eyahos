@@ -28,6 +28,8 @@ use std::time::{Duration, Instant};
 const LONG_PRESS: Duration = Duration::from_millis(420);
 /// Movement below this still counts as holding still.
 const SLOP: f32 = 9.0;
+/// The same for a button that does nothing but take taps. A stretched thumb rolls.
+const BUTTON_SLOP: f32 = 24.0;
 /// Space around the middle of a finger that it covers.
 const FINGER: f32 = 26.0;
 /// How far a row is pulled aside until its menu is fully open.
@@ -50,6 +52,11 @@ pub const GRID_TOP: f32 = 104.0;
 const SECTION_GAP: f32 = 14.0;
 /// Height of the zone at the bottom where the gesture for the home screen starts.
 const HOME_EDGE: f32 = 24.0;
+/// Width of the zone at the sides where the compositor waits for swipes.
+const EDGE_ZONE: f32 = 16.0;
+/// Width and height of the button for the overview.
+pub const RECENTS: f32 = 48.0;
+pub const RECENTS_HEIGHT: f32 = 56.0;
 /// Width of the zone at the edge that belongs to the alphabet.
 pub const STRIP_ZONE: f32 = 52.0;
 
@@ -78,6 +85,8 @@ pub enum Target {
     /// An open window.
     Task(u32),
     Notifications,
+    /// The button for the overview of recent applications.
+    Recents,
     /// The notifications of an application.
     Notice(String),
     CloseNotice(String),
@@ -259,6 +268,8 @@ pub enum Effect {
     },
     Run(Vec<String>),
     Media(MediaCommand),
+    /// Open the overview of the compositor.
+    Recents,
     /// Return to an open window.
     Activate(u32),
     Close(u32),
@@ -610,6 +621,30 @@ impl State {
             (Some(app), None) => self.open(app.clone()),
             (None, None) => {}
         }
+    }
+
+    /// The middle of the button for the overview, in a place that nothing else uses at any time.
+    pub fn recents_place(&self) -> (f32, f32) {
+        let layout = self.layout();
+        let half = RECENTS / 2.0;
+        // In portrait the corner below the alphabet is empty, next to the last favourite and close to the thumb. The
+        // button ends where the compositor begins to look for swipes from the edge.
+        let (x, y) = (EDGE_ZONE + half, self.size.1 - 44.0 - FAVORITE / 2.0);
+        if layout.portrait && layout.strip.end() + 16.0 <= y - RECENTS_HEIGHT / 2.0 {
+            return (if layout.left { x } else { self.size.0 - x }, y);
+        }
+        // In landscape the alphabet needs the whole height. Beside the minutes there is always room, because what is
+        // relevant now comes below the clock.
+        let (left, width) = layout.column;
+        let (top, digits) = view::clock_place(self);
+        let end = left + width - half;
+        let x = if layout.left {
+            // Towards the edge and the thumb.
+            end - 36.0
+        } else {
+            (left + view::clock_digits(self) * 1.75 + 48.0).min(end)
+        };
+        (x, top + digits * 1.65)
     }
 
     // Favourites
@@ -1049,9 +1084,10 @@ impl State {
             .as_ref()
             .filter(|press| press.mode == Mode::Pending)
             .map(|press| press.at + LONG_PRESS);
-        let launching = self.launching.as_ref().map(|launching| {
-            launching.done.unwrap_or(launching.at + LAUNCH_LIMIT)
-        });
+        let launching = self
+            .launching
+            .as_ref()
+            .map(|launching| launching.done.unwrap_or(launching.at + LAUNCH_LIMIT));
         let cards = self.cards.iter().map(|card| card.until).min();
         let tasks = self.tasks.next_wake();
         let raised = self.raised.map(|at| at + RAISE_LIMIT);
@@ -1683,7 +1719,12 @@ impl State {
         };
         press.velocity.push(touched, x, y);
         let (dx, dy) = (x - press.start.0, y - press.start.1);
-        if press.mode == Mode::Pending && dx.abs().max(dy.abs()) > SLOP {
+        let slop = if press.target == Some(Target::Recents) {
+            BUTTON_SLOP
+        } else {
+            SLOP
+        };
+        if press.mode == Mode::Pending && dx.abs().max(dy.abs()) > slop {
             self.decide(dx, dy);
         }
         let Some(press) = &self.press else { return };
@@ -1742,15 +1783,12 @@ impl State {
             target,
             Some(Target::Favorite(_) | Target::Listed(_) | Target::Cell(_))
         );
-        let mode = if self.menu.is_some() {
+        let mode = if self.menu.is_some() || target == Some(Target::Recents) {
             Mode::Over
         } else if self.editing {
             match target {
                 // The compositor leaves this gesture to the home screen when that is in front already.
-                _ if vertical
-                    && dy < 0.0
-                    && start.1 > self.size.1 + self.below - HOME_EDGE =>
-                {
+                _ if vertical && dy < 0.0 && start.1 > self.size.1 + self.below - HOME_EDGE => {
                     self.stop_editing();
                     Mode::Over
                 }
@@ -2114,6 +2152,7 @@ impl State {
             Some(Target::RowMedia) => self.effects.push(Effect::Media(MediaCommand::PlayPause)),
             Some(Target::OpenPlayer) => self.open_player(),
             Some(Target::Notifications) => self.open_panel(),
+            Some(Target::Recents) => self.effects.push(Effect::Recents),
             Some(Target::Notice(key)) => {
                 let app = self.notices.get(&key).map(|group| group.app.clone());
                 match app {
@@ -2863,6 +2902,181 @@ mod tests {
             assert!(button + 48.0 <= size.1, "{size:?} {button}");
             // Nor do the rows cover the clock above them.
             assert!(size.0 > size.1 || top > view::clock_end(&state));
+        }
+    }
+
+    const PORTRAIT: (f32, f32) = (800.0, 1240.0);
+    const LANDSCAPE: (f32, f32) = (1280.0, 760.0);
+
+    fn resources() -> Resources {
+        let (icons, _) = std::sync::mpsc::channel();
+        Resources::new(icons)
+    }
+
+    /// A home view with that many favourites, applications for the whole alphabet and an open window.
+    fn full_state(size: (f32, f32), favorites: usize) -> State {
+        use crate::apps::tests::installed;
+        let mut state = State::new(HomeConfig::default(), None);
+        let ids: Vec<_> = ('a'..='z').map(|c| format!("{c} application")).collect();
+        state.config.favorites = ids[..favorites].to_vec();
+        state.resize(Host::Home, size);
+        state.resize(Host::Sheet, size);
+        let apps = ids.iter().map(|id| Arc::new(installed(id, id, None)));
+        state.set_apps(apps.collect());
+        state.place_favorites(true);
+        open_window(&mut state, 1, false);
+        state
+    }
+
+    fn settle(state: &mut State) {
+        let mut now = state.now;
+        for _ in 0..400 {
+            now += Duration::from_millis(11);
+            state.tick(now);
+        }
+    }
+
+    fn overlap(hit: &Hit, other: &Hit) -> bool {
+        hit.x < other.x + other.w
+            && other.x < hit.x + hit.w
+            && hit.y < other.y + other.h
+            && other.y < hit.y + hit.h
+    }
+
+    fn overview_button(state: &State) -> Option<&Hit> {
+        let mut hits = state.hits[0].iter();
+        hits.find(|hit| hit.target == Target::Recents)
+    }
+
+    #[test]
+    fn the_button_for_the_overview_covers_nothing() {
+        let mut res = resources();
+        let mut seen = 0;
+        for size in [
+            PORTRAIT,
+            LANDSCAPE,
+            (800.0, 1280.0),
+            (1280.0, 800.0),
+            (1280.0, 700.0),
+        ] {
+            // A bit for everything that the home view may show.
+            for bits in 0..64 {
+                let on = |bit: u32| bits & (1 << bit) != 0;
+                let mut state = full_state(size, if on(0) { 16 } else { 7 });
+                state.config.left_handed = on(1);
+                state.config.show_windows = on(2);
+                state.set_apps(state.all.clone());
+                state.battery = Some(Battery {
+                    percent: 100,
+                    charging: false,
+                });
+                if on(3) {
+                    state.set_media(Some(Media {
+                        title: "A title that is much too long for the card on the home view".into(),
+                        artist: "An artist with a name that is just as long as the title".into(),
+                        can_next: true,
+                        can_previous: true,
+                        ..Media::default()
+                    }));
+                }
+                if on(4) {
+                    let notice = |id: u32| Notice {
+                        id,
+                        names: [String::new(), format!("Program {id}")],
+                        summary: "A message that is too long to be shown on one line here".into(),
+                        body: "And more about it, which is also longer than there is room".into(),
+                        at: Instant::now(),
+                    };
+                    state.set_notices((1..=6).map(notice).collect());
+                }
+                if on(5) {
+                    state.add_card(CardKind::Download("/tmp/a-long-name-of-a-file.zip".into()));
+                    state.add_card(CardKind::Storage("/tmp/stick".into()));
+                }
+                settle(&mut state);
+                let scene = view::home(&mut state, &mut res);
+                let button = overview_button(&state).expect("there is a button");
+                assert!(button.w >= 48.0 && button.h >= 48.0);
+                assert!(button.x >= EDGE_ZONE && button.x + button.w <= size.0 - EDGE_ZONE);
+                assert!(button.y >= 20.0 && button.y + button.h <= size.1 - 2.0 * HOME_EDGE);
+                for other in &state.hits[0] {
+                    assert!(
+                        other.target == Target::Recents || !overlap(button, other),
+                        "{:?} {size:?} {bits:06b}",
+                        other.target
+                    );
+                }
+                let px = |value: f32| value.round() as i32;
+                let place = crate::canvas::Rect::new(px(button.x), px(button.y), 48, 56);
+                let drawn = scene
+                    .iter()
+                    .filter(|item| !item.clip.intersect(&place).is_empty())
+                    .count();
+                // The background, the disc and the symbol.
+                assert_eq!(drawn, 3, "{size:?} {bits:06b}");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 5 * 64);
+    }
+
+    #[test]
+    fn the_button_for_the_overview_is_only_there_when_it_is_of_use() {
+        let mut res = resources();
+        for size in [PORTRAIT, LANDSCAPE] {
+            let mut state = full_state(size, 7);
+            settle(&mut state);
+            view::home(&mut state, &mut res);
+            let place = |hits: &[Hit]| {
+                hits.iter()
+                    .map(|h| (h.x, h.y, h.w, h.h))
+                    .collect::<Vec<_>>()
+            };
+            let with = place(&state.hits[0]);
+            assert!(overview_button(&state).is_some());
+            let hidden = |state: &mut State, res: &mut Resources| {
+                settle(state);
+                view::home(state, res);
+                overview_button(state).is_none()
+            };
+            state.editing = true;
+            assert!(hidden(&mut state, &mut res));
+            state.editing = false;
+            state.show_list(true);
+            assert!(hidden(&mut state, &mut res));
+            state.show_list(false);
+            state.tasks.closed(1, state.now);
+            assert!(hidden(&mut state, &mut res));
+            // Nothing else moved.
+            assert_eq!(place(&state.hits[0]).len() + 1, with.len());
+            assert!(place(&state.hits[0]).iter().all(|hit| with.contains(hit)));
+        }
+    }
+
+    #[test]
+    fn a_tap_on_the_button_opens_the_overview_and_a_swipe_does_nothing() {
+        let mut res = resources();
+        for size in [PORTRAIT, LANDSCAPE] {
+            let mut state = full_state(size, 7);
+            settle(&mut state);
+            view::home(&mut state, &mut res);
+            let (x, y) = state.recents_place();
+            // A thumb that rolls still taps.
+            state.down(Host::Home, Some(0), x, y);
+            state.moved(Host::Home, Some(0), x - 6.0, y + 14.0);
+            state.up(Some(0));
+            assert!(matches!(state.effects[..], [Effect::Recents]));
+            state.effects.clear();
+            for (dx, dy) in [(0.0, -250.0), (-300.0, 10.0), (0.0, 30.0)] {
+                swipe(&mut state, (x, y), (x + dx, y + dy), false);
+                assert!(state.effects.is_empty() && !state.sheet_is_open());
+                assert!(state.menu.is_none() && !state.scroll.moving());
+            }
+            // Holding it opens no menu either.
+            state.down(Host::Home, Some(0), x, y);
+            settle(&mut state);
+            assert!(state.menu.is_none());
+            state.up(Some(0));
         }
     }
 }

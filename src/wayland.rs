@@ -676,6 +676,7 @@ impl App {
                     );
                 }
                 Effect::Media(command) => _ = self.requests.send(Request::Media(command)),
+                Effect::Recents => _ = self.requests.send(Request::Recents),
                 Effect::Dismiss(ids) => _ = self.requests.send(Request::Dismiss(ids)),
                 Effect::Activate(window) => self.act_on_window(window, false),
                 Effect::Close(window) => self.act_on_window(window, true),

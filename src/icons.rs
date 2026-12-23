@@ -206,6 +206,7 @@ symbols! {
     Pin = "pin",
     Play = "play",
     Previous = "previous",
+    Recents = "recents",
     Search = "search",
     Settings = "settings",
     Show = "show",
