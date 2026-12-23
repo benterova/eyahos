@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Tablet Shade
+Comment=Pull-down quick settings and notifications
+Type=Application
+Exec=cosmic-ext-tablet-shade --panel
+Terminal=false
+Categories=COSMIC;
+Icon=preferences-system-symbolic
+NoDisplay=true
+X-CosmicApplet=true
+X-NotificationsApplet=true

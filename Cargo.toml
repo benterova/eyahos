@@ -1,0 +1,50 @@
+[package]
+name = "cosmic-ext-tablet-shade"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "GPL-3.0-only"
+description = "Pull-down quick settings and notifications for COSMIC on touch-only tablets"
+
+[features]
+# The software renderer is the default: it opens faster and needs less memory for one mostly static surface.
+wgpu = ["libcosmic/wgpu"]
+
+[dependencies]
+cosmic-launch = { git = "https://github.com/pop-os/libcosmic", features = ["systemd", "tokio"] }
+cosmic-notifications-config = { git = "https://github.com/pop-os/cosmic-notifications" }
+cosmic-notifications-util = { git = "https://github.com/pop-os/cosmic-notifications" }
+cosmic-osk-config = { git = "https://github.com/pop-os/cosmic-osk" }
+cosmic-settings-daemon-subscription = { git = "https://github.com/pop-os/cosmic-settings" }
+cosmic-settings-upower-subscription = { git = "https://github.com/pop-os/cosmic-settings" }
+i18n-embed = { version = "0.16.0", features = ["fluent-system", "desktop-requester"] }
+i18n-embed-fl = "0.10"
+jiff = "1.0"
+rust-embed = "8.11.0"
+rustix = { version = "1.1", features = ["fs"] }
+tokio = { version = "1.49.0", features = ["net", "rt", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
+zbus = { version = "6.2.1", default-features = false, features = ["tokio", "p2p"] }
+
+[dependencies.cosmic-settings-audio-client]
+git = "https://github.com/pop-os/cosmic-settings-daemon"
+features = ["codec"]
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic"
+default-features = false
+features = ["dbus-config", "multi-window", "single-instance", "tokio", "wayland", "winit"]
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+lto = "thin"
+
+# Same patches as cosmic-applets, whose Cargo.lock the pinned revisions come from.
+[patch."https://github.com/smithay/client-toolkit.git"]
+sctk = { package = "smithay-client-toolkit", version = "0.20.0" }
+
+[patch."https://github.com/pop-os/cosmic-protocols"]
+cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols//", rev = "c0cff4d" }
+cosmic-client-toolkit = { git = "https://github.com/pop-os/cosmic-protocols//", rev = "c0cff4d" }
