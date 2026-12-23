@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Tablet Home
+Comment=Home screen with large favourites, an alphabet and all applications
+Type=Application
+Exec=cosmic-ext-tablet-home home
+Terminal=false
+Categories=COSMIC;
+Icon=io.github.cosmic_ext.TabletHome
+NoDisplay=true
+StartupNotify=false

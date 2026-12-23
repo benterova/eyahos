@@ -1,0 +1,1818 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The state of the home screen and what touch, mouse and keyboard do to it. Lengths are logical pixels.
+//!
+//! There are two surfaces. The home surface has the clock, the favourites, the alphabet and the list behind it. The
+//! sheet has all applications and the search. It is drawn once and waits below the screen; opening it only moves it,
+//! which costs no drawing at all.
+
+use crate::anim::{Scroller, Spring, Velocity, rubber_band};
+use crate::apps::{self, App};
+use crate::canvas::Scene;
+use crate::config::{self, HomeConfig};
+use crate::fl;
+use crate::icons::Symbol;
+use crate::paint::{Resources, Theme};
+use crate::scrub::Strip;
+use crate::services::{Battery, Command, Media, MediaCommand, Notice};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const LONG_PRESS: Duration = Duration::from_millis(420);
+/// Movement below this still counts as holding still.
+const SLOP: f32 = 9.0;
+/// How far a row is pulled aside until its menu is fully open.
+pub const ROW_SWIPE: f32 = 110.0;
+const LAUNCH_LIMIT: Duration = Duration::from_secs(8);
+/// Time in which the line below a starting application grows.
+const LAUNCH_LINE: f32 = 5.0;
+/// Cards about files and new applications leave after this time.
+const CARD_LIFE: Duration = Duration::from_secs(15 * 60);
+pub const ROW: f32 = 62.0;
+pub const CELL: f32 = 64.0;
+pub const GRID_TOP: f32 = 104.0;
+const SECTION_GAP: f32 = 14.0;
+/// Width of the zone at the edge that belongs to the alphabet.
+pub const STRIP_ZONE: f32 = 52.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    Home,
+    Sheet,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// A favourite, by its place.
+    Favorite(usize),
+    /// An application in the list next to the alphabet.
+    Listed(usize),
+    /// An application on the sheet.
+    Cell(usize),
+    Alphabet,
+    Media(MediaCommand),
+    OpenPlayer,
+    /// A button in the row of a favourite that plays something.
+    RowMedia,
+    Card(usize),
+    CardButton(usize),
+    CloseCard(usize),
+    Notifications,
+    MenuItem(usize),
+    /// The menu, but none of its entries.
+    MenuBody,
+    MenuField,
+    /// Anything behind an open menu.
+    Outside,
+    Remove(usize),
+    Done,
+    SearchField,
+    ClearSearch,
+    SheetHeader,
+}
+
+pub struct Hit {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub target: Target,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CardKind {
+    NewApp(String),
+    Download(PathBuf),
+    Storage(PathBuf),
+}
+
+#[derive(Debug, Clone)]
+pub struct Card {
+    pub kind: CardKind,
+    until: Instant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuAction {
+    Launch(String),
+    Pin,
+    Unpin,
+    Move,
+    Rename,
+    Hide,
+    Show,
+    EditHome,
+    Wallpaper,
+    Settings,
+    LeftHanded,
+    ShowNotifications,
+    ShowMedia,
+    ApplyName,
+    Nothing,
+}
+
+pub struct MenuItem {
+    pub label: String,
+    pub symbol: Symbol,
+    pub action: MenuAction,
+    /// The state of a switch.
+    pub on: Option<bool>,
+}
+
+pub struct Menu {
+    pub host: Host,
+    pub app: Option<Arc<App>>,
+    pub items: Vec<MenuItem>,
+    pub title: String,
+    pub rename: Option<Field>,
+    /// The row or the place that the menu belongs to: left, top, width and height.
+    pub anchor: [f32; 4],
+    /// 0 is closed, 1 is open.
+    pub open: Spring,
+}
+
+/// A line of text that is being typed. The cursor is always at the end.
+#[derive(Debug, Clone, Default)]
+pub struct Field {
+    pub text: String,
+    /// Not final yet, from the input method.
+    pub preedit: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    None,
+    Search,
+    Rename,
+}
+
+pub struct Scrub {
+    pub host: Host,
+    pub letter: usize,
+    /// The finger left the alphabet and points at an application.
+    pub inside: bool,
+    pub row: Option<usize>,
+    x: f32,
+    y: f32,
+}
+
+pub struct Launching {
+    pub id: String,
+    pub at: Instant,
+    pub lift: Spring,
+    /// The window is there. Go back to the start view once it covers the screen.
+    done: Option<Instant>,
+}
+
+impl Launching {
+    /// Length of the line below the row, from 0 to 1. It slows down and never quite arrives.
+    pub fn progress(&self, now: Instant) -> f32 {
+        let t = (now.duration_since(self.at).as_secs_f32() / LAUNCH_LINE).min(1.0);
+        0.92 * (1.0 - (1.0 - t).powi(3))
+    }
+}
+
+impl Press {
+    /// Whether the thing below the finger looks pressed: until the finger does something else than a tap.
+    pub fn shows(&self) -> bool {
+        self.mode == Mode::Pending
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Mode {
+    /// Not decided yet: a tap, a long press or a movement.
+    Pending,
+    Scrub,
+    /// Pulls the sheet up from the home view, or down by its header.
+    Sheet {
+        from: f32,
+    },
+    List {
+        from: f32,
+    },
+    /// Scrolls the sheet. Past its top the whole sheet comes down.
+    Grid {
+        from: f32,
+    },
+    Row,
+    Reorder {
+        grab: f32,
+    },
+    /// Nothing more happens until the finger is lifted.
+    Over,
+}
+
+pub struct Press {
+    /// `None` is the mouse.
+    finger: Option<i32>,
+    pub host: Host,
+    pub target: Option<Target>,
+    start: (f32, f32),
+    pub at: Instant,
+    velocity: Velocity,
+    mode: Mode,
+}
+
+/// What the program around the user interface has to do.
+#[derive(Debug)]
+pub enum Effect {
+    Launch {
+        app: Arc<App>,
+        action: Option<String>,
+    },
+    Run(Vec<String>),
+    Media(MediaCommand),
+    /// Text input starts (true) or ends.
+    TextInput(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Key<'a> {
+    Escape,
+    Enter,
+    Backspace,
+    Up,
+    Down,
+    Left,
+    Right,
+    Text(&'a str),
+}
+
+pub struct State {
+    /// Height of the panel, which is above the home surface. All places on that surface are counted from below it.
+    pub inset: f32,
+    pub size: (f32, f32),
+    pub sheet_size: (f32, f32),
+    /// The time of the event or frame that is being handled.
+    pub now: Instant,
+    stepped: Instant,
+    pub config: HomeConfig,
+    handler: Option<cosmic_config::Config>,
+    all: Vec<Arc<App>>,
+    /// Without the hidden applications.
+    pub apps: Vec<Arc<App>>,
+    pub sections: Vec<(char, usize)>,
+    pub favorites: Vec<Arc<App>>,
+    /// Where each favourite is on its way to its place.
+    pub places: HashMap<String, Spring>,
+    pub clock_24h: bool,
+    pub media: Option<Media>,
+    pub notices: Vec<Notice>,
+    pub battery: Option<Battery>,
+    pub cards: Vec<Card>,
+
+    /// 0 shows the favourites, 1 the list of all applications in their place.
+    pub list: Spring,
+    pub scroll: Scroller,
+    pub scrub: Option<Scrub>,
+    /// Strength of the wave in the alphabet, and its place.
+    pub wave: Spring,
+    pub wave_y: f32,
+    pub wave_host: Host,
+    /// Top of the sheet. The height of the screen means closed.
+    pub sheet: Spring,
+    pub grid: Scroller,
+    pub query: Field,
+    pub results: Vec<Arc<App>>,
+    pub focus: Focus,
+    /// Chosen with the arrow keys.
+    pub selected: Option<usize>,
+    pub menu: Option<Menu>,
+    /// The row that is pulled aside, and how far.
+    pub pulled: Option<(Target, Spring)>,
+    pub editing: bool,
+    pub dragged: Option<(String, f32)>,
+    pub press: Option<Press>,
+    pub hover: Option<(Host, Target)>,
+    pub launching: Option<Launching>,
+    pub hits: [Vec<Hit>; 2],
+    pub effects: Vec<Effect>,
+}
+
+pub struct Ui {
+    pub state: State,
+    pub res: Resources,
+}
+
+impl Ui {
+    pub fn new(res: Resources) -> Self {
+        let handler = HomeConfig::handler();
+        let mut state = State {
+            inset: 0.0,
+            size: (0.0, 0.0),
+            sheet_size: (0.0, 0.0),
+            now: Instant::now(),
+            stepped: Instant::now(),
+            config: HomeConfig::load(handler.as_ref()),
+            handler,
+            all: Vec::new(),
+            apps: Vec::new(),
+            sections: Vec::new(),
+            favorites: Vec::new(),
+            places: HashMap::new(),
+            clock_24h: config::clock_24h(),
+            media: None,
+            notices: Vec::new(),
+            battery: None,
+            cards: Vec::new(),
+            list: Spring::new(0.0, 26.0, 1.0),
+            scroll: Scroller::new(),
+            scrub: None,
+            wave: Spring::new(0.0, 24.0, 0.68),
+            wave_y: 0.0,
+            wave_host: Host::Home,
+            sheet: Spring::new(f32::MAX, 19.0, 1.0),
+            grid: Scroller::new(),
+            query: Field::default(),
+            results: Vec::new(),
+            focus: Focus::None,
+            selected: None,
+            menu: None,
+            pulled: None,
+            editing: false,
+            dragged: None,
+            press: None,
+            hover: None,
+            launching: None,
+            hits: [Vec::new(), Vec::new()],
+            effects: Vec::new(),
+        };
+        state.set_apps(apps::load(&state.config));
+        Self { state, res }
+    }
+
+    pub fn home_scene(&mut self) -> Scene {
+        crate::view::home(&mut self.state, &mut self.res)
+    }
+
+    pub fn sheet_scene(&mut self) -> Scene {
+        crate::view::sheet(&mut self.state, &mut self.res)
+    }
+
+    /// Reads the settings and the theme again.
+    pub fn reload_settings(&mut self) {
+        self.state.clock_24h = config::clock_24h();
+        self.res.set_theme(Theme::load());
+        let config = HomeConfig::load(self.state.handler.as_ref());
+        if config != self.state.config {
+            self.state.config = config;
+            self.state.set_apps(apps::load(&self.state.config));
+        }
+    }
+}
+
+/// Where things are on the home surface.
+#[derive(Debug, Clone, Copy)]
+pub struct Layout {
+    pub portrait: bool,
+    /// The alphabet is at the left edge.
+    pub left: bool,
+    /// Left and right end of the rows.
+    pub rows: (f32, f32),
+    /// Left end and width of the column with the clock.
+    pub column: (f32, f32),
+    pub strip: Strip,
+}
+
+impl Layout {
+    /// 1 moves away from the edge with the alphabet if that is the left one, -1 if it is the right one.
+    pub const fn inward(&self) -> f32 {
+        if self.left { 1.0 } else { -1.0 }
+    }
+}
+
+impl State {
+    pub fn layout(&self) -> Layout {
+        let (w, h) = self.size;
+        let portrait = h > w;
+        let left = self.config.left_handed;
+        let margin = if portrait { 60.0 } else { 72.0 };
+        let near = STRIP_ZONE + 24.0;
+        let rows = if portrait {
+            if left {
+                (near + 28.0, w - 40.0)
+            } else {
+                (margin, w - near)
+            }
+        } else {
+            let width = (w * 0.31).clamp(300.0, 400.0);
+            if left {
+                (near + 28.0, near + 28.0 + width)
+            } else {
+                (w - near - width, w - near)
+            }
+        };
+        let column = if portrait {
+            (rows.0, rows.1 - rows.0)
+        } else {
+            let width = (w * 0.42).min(520.0);
+            if left {
+                (w - width - 32.0, width)
+            } else {
+                (margin, width)
+            }
+        };
+        Layout {
+            portrait,
+            left,
+            rows,
+            column,
+            strip: Strip::new(28.0, h - 36.0, self.sections.len(), 30.0),
+        }
+    }
+
+    pub fn sheet_strip(&self) -> Strip {
+        Strip::new(
+            GRID_TOP,
+            self.sheet_size.1 - 36.0,
+            self.sections.len(),
+            30.0,
+        )
+    }
+
+    pub fn columns(&self) -> usize {
+        if self.sheet_size.0 >= 1000.0 { 3 } else { 2 }
+    }
+
+    // Favourites
+
+    /// Top of the first favourite and the distance between them.
+    pub fn favorites_place(&self) -> (f32, f32) {
+        let (_, h) = self.size;
+        let count = self.favorites.len().max(1) as f32;
+        let row = ROW.min((h - 48.0) / count).max(52.0);
+        let extra = if self.editing { row } else { 0.0 };
+        let block = row * count + extra;
+        let top = if self.layout().portrait {
+            // Low, where the thumb is.
+            h - 44.0 - block
+        } else {
+            (h - block) / 2.0 - 4.0
+        };
+        (top.max(20.0), row)
+    }
+
+    fn max_favorites(&self) -> usize {
+        let height = if self.layout().portrait {
+            self.size.1 * 0.56
+        } else {
+            self.size.1 - 40.0
+        };
+        ((height / 52.0) as usize).max(4)
+    }
+
+    /// Sends the favourites to their places.
+    fn place_favorites(&mut self, jump: bool) {
+        let (top, row) = self.favorites_place();
+        let favorites = &self.favorites;
+        self.places
+            .retain(|id, _| favorites.iter().any(|app| app.id == *id));
+        for (i, app) in self.favorites.iter().enumerate() {
+            let target = top + i as f32 * row;
+            let place = self
+                .places
+                .entry(app.id.clone())
+                .or_insert_with(|| Spring::new(target, 22.0, 0.86));
+            place.target = target;
+            if jump {
+                place.hold(target);
+            }
+        }
+    }
+
+    // Applications
+
+    fn set_apps(&mut self, all: Vec<Arc<App>>) {
+        self.all = all;
+        self.sort_out();
+        self.place_favorites(false);
+        self.find();
+    }
+
+    fn sort_out(&mut self) {
+        self.apps = self
+            .all
+            .iter()
+            .filter(|app| !self.config.is_hidden(&app.id))
+            .cloned()
+            .collect();
+        self.sections = apps::sections(&self.apps);
+        self.favorites = self
+            .config
+            .favorites
+            .iter()
+            .filter_map(|id| self.all.iter().find(|app| app.id == *id))
+            .cloned()
+            .collect();
+        let max = self.max_favorites();
+        if self.size.0 > 0.0 {
+            self.favorites.truncate(max);
+        }
+        self.measure();
+    }
+
+    /// Reads the installed applications again. New ones are offered for the home view.
+    pub fn reload_apps(&mut self) {
+        let known: Vec<String> = self.all.iter().map(|app| app.id.clone()).collect();
+        self.set_apps(apps::load(&self.config));
+        let new: Vec<_> = self
+            .all
+            .iter()
+            .filter(|app| !known.contains(&app.id) && !self.config.is_favorite(&app.id))
+            .map(|app| CardKind::NewApp(app.id.clone()))
+            .collect();
+        // Many at once come from an update of the system, not from the owner.
+        if !known.is_empty() && new.len() <= 2 {
+            for kind in new {
+                self.add_card(kind);
+            }
+        }
+        let all = &self.all;
+        self.cards.retain(|card| match &card.kind {
+            CardKind::NewApp(id) => all.iter().any(|app| app.id == *id),
+            _ => true,
+        });
+    }
+
+    pub fn app(&self, id: &str) -> Option<&Arc<App>> {
+        self.all.iter().find(|app| app.id == id)
+    }
+
+    pub fn add_card(&mut self, kind: CardKind) {
+        let same = |card: &Card| {
+            matches!(
+                (&card.kind, &kind),
+                (CardKind::Download(_), CardKind::Download(_))
+            ) || card.kind == kind
+        };
+        self.cards.retain(|card| !same(card));
+        self.cards.push(Card {
+            kind,
+            until: self.now + CARD_LIFE,
+        });
+        // The newest two are enough.
+        if self.cards.len() > 2 {
+            self.cards.remove(0);
+        }
+    }
+
+    pub fn unmounted(&mut self, path: &std::path::Path) {
+        self.cards
+            .retain(|card| !matches!(&card.kind, CardKind::Storage(at) if at == path));
+    }
+
+    /// The unread notifications of an application, latest first.
+    pub fn notices_of<'a>(&'a self, app: &'a App) -> impl Iterator<Item = &'a Notice> {
+        let shown = self.config.show_notifications;
+        self.notices
+            .iter()
+            .rev()
+            .filter(move |notice| shown && notice.names.iter().any(|name| app.is_called(name)))
+    }
+
+    pub fn media_of(&self, app: &App) -> Option<&Media> {
+        self.media.as_ref().filter(|media| {
+            self.config.show_media && media.names.iter().any(|name| app.is_called(name))
+        })
+    }
+
+    // Sizes
+
+    pub fn resize(&mut self, host: Host, size: (f32, f32)) {
+        match host {
+            Host::Home => {
+                self.size = size;
+                self.sort_out();
+                self.place_favorites(true);
+            }
+            Host::Sheet => {
+                let open = self.sheet_is_open();
+                self.sheet_size = size;
+                self.sheet.hold(if open { 0.0 } else { size.1 });
+                self.measure();
+            }
+        }
+        self.press = None;
+        self.scrub = None;
+        self.wave.hold(0.0);
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.host == host && menu.rename.is_none())
+        {
+            self.close_menu(true);
+        }
+    }
+
+    fn measure(&mut self) {
+        let list = self.list_top(self.apps.len());
+        self.scroll.max = (list + 72.0 - self.size.1).max(0.0);
+        let cells = self.cells().len().div_ceil(self.columns());
+        let height = self.sheet_size.1 - GRID_TOP;
+        self.grid.max = (cells as f32 * CELL + 44.0 - height).max(0.0);
+        self.grid.pos = self.grid.pos.min(self.grid.max);
+    }
+
+    /// Top of an application in the list, without scrolling.
+    pub fn list_top(&self, index: usize) -> f32 {
+        let sections = self.sections.partition_point(|(_, first)| *first <= index);
+        24.0 + index as f32 * ROW + sections.saturating_sub(1) as f32 * SECTION_GAP
+    }
+
+    pub fn section_range(&self, section: usize) -> std::ops::Range<usize> {
+        let start = self.sections.get(section).map_or(0, |(_, first)| *first);
+        let end = self
+            .sections
+            .get(section + 1)
+            .map_or(self.apps.len(), |(_, first)| *first);
+        start..end
+    }
+
+    /// What the sheet shows.
+    pub fn cells(&self) -> &[Arc<App>] {
+        if self.query.text.trim().is_empty() {
+            &self.apps
+        } else {
+            &self.results
+        }
+    }
+
+    fn find(&mut self) {
+        self.results = apps::search(&self.all, &self.query.text);
+        self.selected = None;
+        self.measure();
+    }
+
+    // The sheet
+
+    pub fn sheet_is_open(&self) -> bool {
+        self.sheet.target < self.sheet_size.1
+    }
+
+    /// Whether any part of the sheet is on the screen.
+    pub fn sheet_is_visible(&self) -> bool {
+        self.sheet.pos < self.sheet_size.1 || self.sheet_is_open()
+    }
+
+    fn move_sheet(&mut self, open: bool, speed: f32) {
+        self.sheet.target = if open { 0.0 } else { self.sheet_size.1 };
+        if speed != 0.0 {
+            self.sheet.vel = speed.clamp(-6000.0, 6000.0);
+        }
+        if !open {
+            self.set_focus(Focus::None);
+        }
+    }
+
+    fn set_focus(&mut self, focus: Focus) {
+        if focus != self.focus {
+            self.focus = focus;
+            self.query.preedit.clear();
+            self.effects.push(Effect::TextInput(focus != Focus::None));
+        }
+    }
+
+    /// Clears what belongs to the sheet once nobody sees it any more.
+    fn sheet_closed(&mut self) {
+        if !self.query.text.is_empty() {
+            self.query = Field::default();
+            self.find();
+        }
+        self.selected = None;
+        self.grid.jump(0.0);
+    }
+
+    fn show_list(&mut self, open: bool) {
+        self.list.target = f32::from(u8::from(open));
+    }
+
+    /// Back to the start view.
+    pub fn go_home(&mut self, at_once: bool) {
+        self.close_menu(at_once);
+        self.show_list(false);
+        self.move_sheet(false, 0.0);
+        self.editing = false;
+        self.dragged = None;
+        self.press = None;
+        self.scrub = None;
+        self.selected = None;
+        self.wave.target = 0.0;
+        self.place_favorites(at_once);
+        if at_once {
+            self.sheet.hold(self.sheet_size.1);
+            self.list.hold(0.0);
+            self.wave.hold(0.0);
+            self.pulled = None;
+            self.sheet_closed();
+        }
+    }
+
+    pub fn command(&mut self, command: Command) {
+        self.cancel();
+        match command {
+            Command::Home => self.go_home(false),
+            Command::Apps | Command::Search => {
+                self.close_menu(true);
+                self.move_sheet(true, 0.0);
+                if command == Command::Search {
+                    self.set_focus(Focus::Search);
+                }
+            }
+        }
+    }
+
+    // Time
+
+    /// Advances all motion. Returns whether anything still moves.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        // After a pause the first step is that of one frame.
+        let dt = now.duration_since(self.stepped).as_secs_f32();
+        let dt = if dt > 0.1 { 1.0 / 90.0 } else { dt };
+        (self.now, self.stepped) = (now, now);
+
+        if let Some(press) = &self.press
+            && press.mode == Mode::Pending
+            && now.duration_since(press.at) >= LONG_PRESS
+        {
+            self.long_press();
+        }
+
+        self.follow_scrub(dt);
+        let was_visible = self.sheet.pos < self.sheet_size.1;
+        let holds_sheet = self
+            .press
+            .as_ref()
+            .is_some_and(|press| matches!(press.mode, Mode::Sheet { .. } | Mode::Grid { .. }));
+        if !holds_sheet {
+            self.sheet.step(dt, 0.5);
+        }
+        if was_visible && self.sheet.resting() && !self.sheet_is_open() {
+            self.sheet_closed();
+        }
+        self.list.step(dt, 0.004);
+        self.wave.step(dt, 0.004);
+        self.scroll.step(dt);
+        self.grid.step(dt);
+        let mut moving = (!holds_sheet && !self.sheet.resting())
+            || !self.list.resting()
+            || !self.wave.resting()
+            || self.scroll.moving()
+            || self.grid.moving();
+        for place in self.places.values_mut() {
+            place.step(dt, 0.3);
+            moving |= !place.resting();
+        }
+        if let Some(menu) = &mut self.menu {
+            menu.open.step(dt, 0.004);
+            moving |= !menu.open.resting();
+            if menu.open.resting() && menu.open.target == 0.0 && self.pulled.is_none() {
+                self.menu = None;
+            }
+        }
+        if self
+            .press
+            .as_ref()
+            .is_none_or(|press| press.mode != Mode::Row)
+            && let Some((_, pull)) = &mut self.pulled
+        {
+            pull.step(dt, 0.3);
+            moving |= !pull.resting();
+            if pull.resting() {
+                self.pulled = None;
+            }
+        }
+        if let Some(launching) = &mut self.launching {
+            launching.lift.step(dt, 0.004);
+            moving |= !launching.lift.resting();
+            if launching.done.is_some_and(|done| now >= done) {
+                self.launching = None;
+                self.go_home(true);
+            } else if now.duration_since(launching.at) >= LAUNCH_LIMIT {
+                self.launching = None;
+            }
+        }
+        self.cards.retain(|card| card.until > now);
+        moving
+    }
+
+    /// When the next `tick` is needed although nothing moves.
+    pub fn next_wake(&self) -> Option<Instant> {
+        let press = self
+            .press
+            .as_ref()
+            .filter(|press| press.mode == Mode::Pending)
+            .map(|press| press.at + LONG_PRESS);
+        let launching = self.launching.as_ref().map(|launching| {
+            let end = launching.done.unwrap_or(launching.at + LAUNCH_LIMIT);
+            // The line below the row grows slowly. A few steps per second look the same as every frame.
+            if launching.progress(self.now) < 0.91 {
+                end.min(self.now + Duration::from_millis(50))
+            } else {
+                end
+            }
+        });
+        let cards = self.cards.iter().map(|card| card.until).min();
+        [press, launching, cards].into_iter().flatten().min()
+    }
+
+    /// Moves the list or the grid to the letter under the finger.
+    fn follow_scrub(&mut self, dt: f32) {
+        let Some(scrub) = &self.scrub else { return };
+        let range = self.section_range(scrub.letter);
+        match scrub.host {
+            Host::Home => {
+                let first = self.list_top(range.start);
+                let last = self.list_top(range.end.max(1) - 1) + ROW;
+                let height = last - first;
+                let (top, bottom) = (20.0, self.size.1 - 28.0);
+                if height > bottom - top && scrub.inside {
+                    // The section is longer than the screen: move on near the ends.
+                    let speed = if scrub.y < top + 70.0 {
+                        -500.0
+                    } else if scrub.y > bottom - 70.0 {
+                        500.0
+                    } else {
+                        0.0
+                    };
+                    let target = (self.scroll.pos + speed * dt).clamp(first - top, last - bottom);
+                    if speed != 0.0 {
+                        self.scroll.jump(target);
+                    }
+                    return;
+                }
+                // The first application is level with the finger if there is room below it.
+                let level = self.layout().strip.center(scrub.letter) - ROW / 2.0;
+                let level = level.min(bottom - height).max(top);
+                self.scroll.glide_to(first - level);
+            }
+            Host::Sheet => {
+                let row = (range.start / self.columns()) as f32 * CELL;
+                self.grid.glide_to((row - CELL).clamp(0.0, self.grid.max));
+            }
+        }
+    }
+
+    // Launching
+
+    fn launch(&mut self, app: Arc<App>, action: Option<String>) {
+        if self
+            .launching
+            .as_ref()
+            .is_some_and(|launching| launching.id == app.id && action.is_none())
+        {
+            return;
+        }
+        let mut lift = Spring::new(0.0, 24.0, 0.42);
+        // A push instead of a target: the icon jumps and lands where it was.
+        lift.vel = 9.0;
+        lift.target = 0.0;
+        lift.pos = 0.02;
+        self.launching = Some(Launching {
+            id: app.id.clone(),
+            at: self.now,
+            lift,
+            done: None,
+        });
+        self.set_focus(Focus::None);
+        self.effects.push(Effect::Launch { app, action });
+    }
+
+    /// Some window opened.
+    pub fn window_opened(&mut self) {
+        if let Some(launching) = &mut self.launching {
+            launching
+                .done
+                .get_or_insert(self.now + Duration::from_millis(600));
+        }
+    }
+
+    // Menus
+
+    fn save(&mut self) {
+        if let Some(handler) = &self.handler {
+            use cosmic_config::CosmicConfigEntry;
+            if let Err(err) = self.config.write_entry(handler) {
+                tracing::error!("cannot save the settings: {err}");
+            }
+        }
+        self.sort_out();
+        self.place_favorites(false);
+        self.find();
+    }
+
+    fn target_app(&self, target: &Target) -> Option<Arc<App>> {
+        match target {
+            Target::Favorite(i) => self.favorites.get(*i),
+            Target::Listed(i) => self.apps.get(*i),
+            Target::Cell(i) => self.cells().get(*i),
+            _ => None,
+        }
+        .cloned()
+    }
+
+    fn app_menu(&self, app: &Arc<App>) -> Vec<MenuItem> {
+        let item = |label, symbol, action| MenuItem {
+            label,
+            symbol,
+            action,
+            on: None,
+        };
+        let mut items: Vec<_> = app
+            .actions
+            .iter()
+            .take(4)
+            .map(|action| {
+                item(
+                    action.name.clone(),
+                    Symbol::Open,
+                    MenuAction::Launch(action.id.clone()),
+                )
+            })
+            .collect();
+        if self.config.is_hidden(&app.id) {
+            items.push(item(fl!("show"), Symbol::Show, MenuAction::Show));
+        }
+        if self.favorites.iter().any(|favorite| favorite.id == app.id) {
+            items.push(item(fl!("unpin"), Symbol::Unpin, MenuAction::Unpin));
+            items.push(item(fl!("move"), Symbol::Move, MenuAction::Move));
+        } else if self.favorites.len() < self.max_favorites() {
+            items.push(item(fl!("pin"), Symbol::Pin, MenuAction::Pin));
+        } else {
+            items.push(item(fl!("home-full"), Symbol::Pin, MenuAction::Nothing));
+        }
+        items.push(item(fl!("rename"), Symbol::Edit, MenuAction::Rename));
+        if !self.config.is_hidden(&app.id) {
+            items.push(item(fl!("hide"), Symbol::Hide, MenuAction::Hide));
+        }
+        items
+    }
+
+    fn settings_menu(&self) -> Vec<MenuItem> {
+        let item = |label, symbol, action, on| MenuItem {
+            label,
+            symbol,
+            action,
+            on: Some(on),
+        };
+        vec![
+            item(
+                fl!("left-handed"),
+                Symbol::Hand,
+                MenuAction::LeftHanded,
+                self.config.left_handed,
+            ),
+            item(
+                fl!("show-notifications"),
+                Symbol::Bell,
+                MenuAction::ShowNotifications,
+                self.config.show_notifications,
+            ),
+            item(
+                fl!("show-media"),
+                Symbol::Note,
+                MenuAction::ShowMedia,
+                self.config.show_media,
+            ),
+        ]
+    }
+
+    /// Opens the menu of an application. It starts closed, a finger or a spring opens it.
+    fn open_app_menu(&mut self, host: Host, target: &Target) -> bool {
+        let Some(app) = self.target_app(target) else {
+            return false;
+        };
+        let Some(hit) = self.hits[host as usize]
+            .iter()
+            .find(|hit| hit.target == *target)
+        else {
+            return false;
+        };
+        let anchor = [hit.x, hit.y, hit.w, hit.h];
+        let items = self.app_menu(&app);
+        self.menu = Some(Menu {
+            host,
+            title: app.name.clone(),
+            app: Some(app),
+            items,
+            rename: None,
+            anchor,
+            open: Spring::new(0.0, 26.0, 0.9),
+        });
+        true
+    }
+
+    fn open_home_menu(&mut self, x: f32, y: f32, settings: bool) {
+        let item = |label, symbol, action| MenuItem {
+            label,
+            symbol,
+            action,
+            on: None,
+        };
+        let (title, items) = if settings {
+            (fl!("settings"), self.settings_menu())
+        } else {
+            let items = vec![
+                item(fl!("edit-home"), Symbol::Edit, MenuAction::EditHome),
+                item(fl!("wallpaper"), Symbol::Wallpaper, MenuAction::Wallpaper),
+                item(fl!("settings"), Symbol::Settings, MenuAction::Settings),
+            ];
+            (String::new(), items)
+        };
+        let mut open = Spring::new(0.0, 26.0, 0.9);
+        open.target = 1.0;
+        self.menu = Some(Menu {
+            host: Host::Home,
+            app: None,
+            title,
+            items,
+            rename: None,
+            anchor: [x, y, 0.0, 0.0],
+            open,
+        });
+    }
+
+    fn close_menu(&mut self, at_once: bool) {
+        if self.focus == Focus::Rename {
+            self.set_focus(Focus::None);
+        }
+        if at_once {
+            self.menu = None;
+        } else if let Some(menu) = &mut self.menu {
+            menu.open.target = 0.0;
+        }
+    }
+
+    fn menu_action(&mut self, index: usize) {
+        let Some(menu) = &mut self.menu else { return };
+        let Some(action) = menu.items.get(index).map(|item| item.action.clone()) else {
+            return;
+        };
+        let app = menu.app.clone();
+        let [x, y, ..] = menu.anchor;
+        let id = app.as_ref().map(|app| app.id.clone()).unwrap_or_default();
+        match action {
+            MenuAction::Nothing => return,
+            MenuAction::Launch(action) => {
+                if let Some(app) = app {
+                    self.launch(app, Some(action));
+                }
+            }
+            MenuAction::Pin => {
+                self.config.pin(&id);
+                self.cards
+                    .retain(|card| card.kind != CardKind::NewApp(id.clone()));
+                self.save();
+            }
+            MenuAction::Unpin => {
+                self.config.unpin(&id);
+                self.save();
+            }
+            MenuAction::Hide => {
+                self.config.hide(&id);
+                self.save();
+            }
+            MenuAction::Show => {
+                self.config.unhide(&id);
+                self.save();
+            }
+            MenuAction::Move | MenuAction::EditHome => {
+                self.move_sheet(false, 0.0);
+                self.show_list(false);
+                self.editing = true;
+                self.place_favorites(false);
+            }
+            MenuAction::Rename => {
+                menu.rename = Some(Field {
+                    text: app.map(|app| app.name.clone()).unwrap_or_default(),
+                    preedit: String::new(),
+                });
+                menu.items = vec![MenuItem {
+                    label: fl!("done"),
+                    symbol: Symbol::Check,
+                    action: MenuAction::ApplyName,
+                    on: None,
+                }];
+                self.set_focus(Focus::Rename);
+                return;
+            }
+            MenuAction::ApplyName => {
+                let name = menu
+                    .rename
+                    .take()
+                    .map(|field| field.text)
+                    .unwrap_or_default();
+                self.config.rename(&id, &name);
+                self.save();
+                // The original name is only in the desktop file.
+                self.set_apps(apps::load(&self.config));
+            }
+            MenuAction::Wallpaper => {
+                self.effects.push(Effect::Run(vec![
+                    "cosmic-settings".into(),
+                    "wallpaper".into(),
+                ]));
+            }
+            MenuAction::Settings => {
+                self.open_home_menu(x, y, true);
+                return;
+            }
+            MenuAction::LeftHanded | MenuAction::ShowNotifications | MenuAction::ShowMedia => {
+                let value = match action {
+                    MenuAction::LeftHanded => &mut self.config.left_handed,
+                    MenuAction::ShowNotifications => &mut self.config.show_notifications,
+                    _ => &mut self.config.show_media,
+                };
+                *value = !*value;
+                self.save();
+                self.place_favorites(true);
+                let items = self.settings_menu();
+                if let Some(menu) = &mut self.menu {
+                    menu.items = items;
+                }
+                return;
+            }
+        }
+        self.close_menu(false);
+    }
+
+    // Touch and mouse
+
+    fn inset_of(&self, host: Host) -> f32 {
+        if host == Host::Home { self.inset } else { 0.0 }
+    }
+
+    /// Which of the two surfaces takes text and keys. The compositor gives the focus to a home screen that insists.
+    pub fn wants_keys(&self, host: Host) -> bool {
+        match host {
+            Host::Sheet => self.sheet_is_open(),
+            Host::Home => self.focus == Focus::Rename && !self.sheet_is_open(),
+        }
+    }
+
+    fn hit(&self, host: Host, x: f32, y: f32) -> Option<&Hit> {
+        self.hits[host as usize]
+            .iter()
+            .rev()
+            .find(|hit| x >= hit.x && x < hit.x + hit.w && y >= hit.y && y < hit.y + hit.h)
+    }
+
+    pub fn down(&mut self, host: Host, finger: Option<i32>, x: f32, y: f32) {
+        let y = y - self.inset_of(host);
+        match &self.press {
+            // It was lifted without anybody telling.
+            Some(press) if press.finger == finger => self.cancel(),
+            // One finger at a time.
+            Some(_) => return,
+            None => {}
+        }
+        let target = self.hit(host, x, y).map(|hit| hit.target.clone());
+        let mut mode = Mode::Pending;
+        // A touch stops what is still rolling, and is no tap then.
+        if self.scroll.vel.abs() > 60.0 && host == Host::Home {
+            self.scroll.jump(self.scroll.pos);
+            mode = Mode::List {
+                from: self.scroll.pos,
+            };
+        } else if self.grid.vel.abs() > 60.0 && host == Host::Sheet {
+            self.grid.jump(self.grid.pos);
+            mode = Mode::Grid {
+                from: self.grid.pos,
+            };
+        } else if host == Host::Sheet && !self.sheet.resting() {
+            // Catch the moving sheet.
+            mode = Mode::Sheet {
+                from: self.sheet.pos,
+            };
+            self.sheet.hold(self.sheet.pos);
+        } else if target == Some(Target::Alphabet) && !self.sections.is_empty() {
+            mode = Mode::Scrub;
+            self.start_scrub(host, x, y);
+        }
+        let mut velocity = Velocity::default();
+        velocity.push(self.now, x, y);
+        self.press = Some(Press {
+            finger,
+            host,
+            target,
+            start: (x, y),
+            at: self.now,
+            velocity,
+            mode,
+        });
+        self.selected = None;
+    }
+
+    fn start_scrub(&mut self, host: Host, x: f32, y: f32) {
+        if host == Host::Home {
+            if self.list.target == 0.0 {
+                // Begin near the letter instead of rolling through the whole list.
+                let letter = self.layout().strip.letter_at(y);
+                let first = self.list_top(self.section_range(letter).start);
+                let level = self.layout().strip.center(letter) - ROW / 2.0;
+                self.scroll.jump(first - level + 60.0);
+            }
+            self.show_list(true);
+        }
+        self.wave_host = host;
+        self.wave.target = 1.0;
+        self.scrub = Some(Scrub {
+            host,
+            letter: 0,
+            inside: false,
+            row: None,
+            x,
+            y,
+        });
+        self.move_scrub(x, y);
+    }
+
+    fn move_scrub(&mut self, x: f32, y: f32) {
+        let layout = self.layout();
+        let Some(host) = self.scrub.as_ref().map(|scrub| scrub.host) else {
+            return;
+        };
+        let (strip, edge) = match host {
+            Host::Home => (layout.strip, self.size.0),
+            Host::Sheet => (self.sheet_strip(), self.sheet_size.0),
+        };
+        let distance = if layout.left { x } else { edge - x };
+        let row = (host == Host::Home).then(|| self.listed_at(x, y)).flatten();
+        let scrub = self.scrub.as_mut().unwrap();
+        (scrub.x, scrub.y) = (x, y);
+        // Leaving takes a clear movement, and so does coming back.
+        let limit = if scrub.inside {
+            STRIP_ZONE + 12.0
+        } else {
+            STRIP_ZONE + 44.0
+        };
+        scrub.inside = distance > limit;
+        if scrub.inside {
+            scrub.row = row;
+        } else {
+            scrub.row = None;
+            scrub.letter = strip.letter_at(y);
+            self.wave_y = y;
+        }
+        self.wave.target = if scrub.inside { 0.45 } else { 1.0 };
+    }
+
+    /// The application of the list at this place.
+    fn listed_at(&self, x: f32, y: f32) -> Option<usize> {
+        let (left, right) = self.layout().rows;
+        if x < left - 40.0 || x > right + 40.0 {
+            return None;
+        }
+        let y = y + self.scroll.pos;
+        (0..self.apps.len()).find(|i| (self.list_top(*i)..self.list_top(*i) + ROW).contains(&y))
+    }
+
+    pub fn moved(&mut self, host: Host, finger: Option<i32>, x: f32, y: f32) {
+        let y = y - self.inset_of(host);
+        let now = self.now;
+        let Some(press) = self.press.as_mut().filter(|press| press.finger == finger) else {
+            if finger.is_none() {
+                self.hover = self.hit(host, x, y).map(|hit| (host, hit.target.clone()));
+            }
+            return;
+        };
+        press.velocity.push(now, x, y);
+        let (dx, dy) = (x - press.start.0, y - press.start.1);
+        if press.mode == Mode::Pending && dx.abs().max(dy.abs()) > SLOP {
+            self.decide(dx, dy);
+        }
+        let Some(press) = &self.press else { return };
+        match press.mode {
+            Mode::Pending | Mode::Over => {}
+            Mode::Scrub => self.move_scrub(x, y),
+            Mode::Sheet { from } => {
+                self.sheet.hold((from + dy).clamp(0.0, self.sheet_size.1));
+            }
+            Mode::List { from } => self.scroll.drag(from - dy),
+            Mode::Grid { from } => {
+                let raw = from - dy;
+                if raw < 0.0 {
+                    self.grid.jump(0.0);
+                    self.sheet.hold((-raw).min(self.sheet_size.1));
+                } else {
+                    self.sheet.hold(0.0);
+                    self.grid.drag(raw);
+                }
+            }
+            Mode::Row => {
+                let pull = if dx.abs() > ROW_SWIPE {
+                    (ROW_SWIPE + rubber_band(dx.abs() - ROW_SWIPE, 60.0)).copysign(dx)
+                } else {
+                    dx
+                };
+                if let Some((_, spring)) = &mut self.pulled {
+                    spring.hold(pull);
+                }
+                if let Some(menu) = &mut self.menu {
+                    menu.open.hold((dx.abs() / ROW_SWIPE).min(1.0));
+                }
+            }
+            Mode::Reorder { grab } => self.reorder(y - grab),
+        }
+    }
+
+    /// The finger moved far enough to tell what it wants.
+    fn decide(&mut self, dx: f32, dy: f32) {
+        let Some(press) = &self.press else { return };
+        let (host, target, start) = (press.host, press.target.clone(), press.start);
+        let vertical = dy.abs() > dx.abs();
+        let is_app = matches!(
+            target,
+            Some(Target::Favorite(_) | Target::Listed(_) | Target::Cell(_))
+        );
+        let mode = if self.menu.is_some() {
+            Mode::Over
+        } else if self.editing {
+            match &target {
+                Some(Target::Favorite(i)) if vertical => {
+                    let id = self.favorites[*i].id.clone();
+                    let top = self.places.get(&id).map_or(start.1, |place| place.pos);
+                    self.dragged = Some((id, top));
+                    Mode::Reorder {
+                        grab: start.1 - top,
+                    }
+                }
+                _ => Mode::Over,
+            }
+        } else if !vertical && is_app {
+            let target = target.clone().unwrap();
+            if self.open_app_menu(host, &target) {
+                self.pulled = Some((target, Spring::new(0.0, 26.0, 0.8)));
+                Mode::Row
+            } else {
+                Mode::Over
+            }
+        } else if !vertical {
+            Mode::Over
+        } else {
+            match host {
+                Host::Sheet => match target {
+                    Some(Target::SearchField | Target::SheetHeader | Target::ClearSearch) => {
+                        Mode::Sheet {
+                            from: self.sheet.pos,
+                        }
+                    }
+                    _ => Mode::Grid {
+                        from: self.grid.pos,
+                    },
+                },
+                Host::Home => {
+                    let (left, right) = self.layout().rows;
+                    if self.list.target == 1.0 && start.0 > left - 60.0 && start.0 < right + 60.0 {
+                        Mode::List {
+                            from: self.scroll.pos,
+                        }
+                    } else if dy < 0.0 {
+                        Mode::Sheet {
+                            from: self.sheet_size.1,
+                        }
+                    } else {
+                        Mode::Over
+                    }
+                }
+            }
+        };
+        if let Some(press) = &mut self.press {
+            press.mode = mode;
+        }
+    }
+
+    /// Puts the dragged favourite where the finger is. The others make room.
+    fn reorder(&mut self, top: f32) {
+        let (first, row) = self.favorites_place();
+        let Some((id, place)) = &mut self.dragged else {
+            return;
+        };
+        let last = first + (self.favorites.len() - 1) as f32 * row;
+        *place = if top < first {
+            first + rubber_band(top - first, 60.0)
+        } else if top > last {
+            last + rubber_band(top - last, 60.0)
+        } else {
+            top
+        };
+        let place = *place;
+        let Some(from) = self.favorites.iter().position(|app| app.id == *id) else {
+            return;
+        };
+        let to = (((place - first) / row).round().max(0.0) as usize).min(self.favorites.len() - 1);
+        if let Some(spring) = self.places.get_mut(id) {
+            spring.hold(place);
+        }
+        if from != to {
+            let app = self.favorites.remove(from);
+            self.favorites.insert(to, app);
+            self.place_favorites(false);
+        }
+        if let Some((id, _)) = &self.dragged
+            && let Some(spring) = self.places.get_mut(id)
+        {
+            spring.hold(place);
+        }
+    }
+
+    pub fn up(&mut self, finger: Option<i32>) {
+        if self
+            .press
+            .as_ref()
+            .is_none_or(|press| press.finger != finger)
+        {
+            return;
+        }
+        let press = self.press.take().unwrap();
+        let (vx, vy) = press.velocity.at(self.now);
+        match press.mode {
+            Mode::Pending => self.tap(press.host, press.target, press.start),
+            Mode::Over => {}
+            Mode::Scrub => self.end_scrub(),
+            Mode::Sheet { from } => {
+                let height = self.sheet_size.1;
+                let open = if vy.abs() > 350.0 {
+                    vy < 0.0
+                } else if from >= height {
+                    self.sheet.pos < height * 0.82
+                } else {
+                    self.sheet.pos < height * 0.25
+                };
+                self.move_sheet(open, vy);
+            }
+            Mode::List { .. } => self.scroll.release(-vy),
+            Mode::Grid { .. } => {
+                if self.sheet.pos > 0.0 {
+                    let open = if vy.abs() > 350.0 {
+                        vy < 0.0
+                    } else {
+                        self.sheet.pos < self.sheet_size.1 * 0.25
+                    };
+                    self.grid.release(0.0);
+                    self.move_sheet(open, vy);
+                } else {
+                    self.sheet.hold(0.0);
+                    self.grid.release(-vy);
+                }
+            }
+            Mode::Row => {
+                let pull = self.pulled.as_ref().map_or(0.0, |(_, pull)| pull.pos);
+                let open = if vx.abs() > 400.0 {
+                    vx.signum() == pull.signum()
+                } else {
+                    pull.abs() > ROW_SWIPE * 0.5
+                };
+                if let Some((_, spring)) = &mut self.pulled {
+                    spring.target = 0.0;
+                    spring.vel = vx.clamp(-2500.0, 2500.0);
+                }
+                if let Some(menu) = &mut self.menu {
+                    menu.open.target = f32::from(u8::from(open));
+                }
+            }
+            Mode::Reorder { .. } => {
+                self.dragged = None;
+                let order: Vec<_> = self.favorites.iter().map(|app| app.id.clone()).collect();
+                self.config.reorder(&order);
+                self.save();
+            }
+        }
+    }
+
+    fn end_scrub(&mut self) {
+        self.wave.target = 0.0;
+        let Some(scrub) = self.scrub.take() else {
+            return;
+        };
+        if scrub.host == Host::Sheet {
+            return;
+        }
+        let row = scrub.row.and_then(|row| self.apps.get(row)).cloned();
+        if let Some(app) = row {
+            self.launch(app, None);
+        } else if scrub.inside {
+            // Lifted away from the list: nothing was wanted.
+            self.show_list(false);
+        }
+        let target = self.scroll.pos;
+        self.scroll.glide_to(target.clamp(0.0, self.scroll.max));
+    }
+
+    /// The compositor took the finger over, for example for a gesture from the edge.
+    pub fn cancel(&mut self) {
+        let Some(press) = self.press.take() else {
+            return;
+        };
+        match press.mode {
+            Mode::Scrub => {
+                self.scrub = None;
+                self.wave.target = 0.0;
+                self.show_list(false);
+            }
+            Mode::Sheet { from } => self.move_sheet(from < self.sheet_size.1, 0.0),
+            Mode::Grid { .. } => {
+                self.grid.release(0.0);
+                self.move_sheet(true, 0.0);
+            }
+            Mode::List { .. } => self.scroll.release(0.0),
+            Mode::Row => {
+                self.close_menu(false);
+                if let Some((_, spring)) = &mut self.pulled {
+                    spring.target = 0.0;
+                }
+            }
+            Mode::Reorder { .. } => {
+                self.dragged = None;
+                self.save();
+            }
+            Mode::Pending | Mode::Over => {}
+        }
+    }
+
+    pub fn mouse_left(&mut self) {
+        self.hover = None;
+    }
+
+    /// The right mouse button does what holding a finger does.
+    pub fn right_click(&mut self, host: Host, x: f32, y: f32) {
+        self.press = None;
+        self.down(host, None, x, y);
+        if self
+            .press
+            .as_ref()
+            .is_some_and(|press| press.mode == Mode::Pending)
+        {
+            self.long_press();
+        }
+        self.press = None;
+    }
+
+    pub fn wheel(&mut self, host: Host, x: f32, delta: f32) {
+        if self.menu.is_some() || self.press.is_some() {
+            return;
+        }
+        match host {
+            Host::Sheet if delta < 0.0 && self.grid.pos <= 0.0 => self.move_sheet(false, 0.0),
+            Host::Sheet => self
+                .grid
+                .jump((self.grid.pos + delta).clamp(0.0, self.grid.max)),
+            Host::Home => {
+                let (left, right) = self.layout().rows;
+                if self.list.target == 1.0 && x > left - 60.0 && x < right + 60.0 {
+                    self.scroll
+                        .jump((self.scroll.pos + delta).clamp(0.0, self.scroll.max));
+                } else if delta > 0.0 {
+                    self.move_sheet(true, 0.0);
+                }
+            }
+        }
+    }
+
+    fn long_press(&mut self) {
+        let Some(press) = &mut self.press else { return };
+        press.mode = Mode::Over;
+        let (host, target, (x, y)) = (press.host, press.target.clone(), press.start);
+        if self.menu.is_some() || self.editing {
+            return;
+        }
+        match target {
+            Some(target @ (Target::Favorite(_) | Target::Listed(_) | Target::Cell(_))) => {
+                if self.open_app_menu(host, &target)
+                    && let Some(menu) = &mut self.menu
+                {
+                    menu.open.target = 1.0;
+                }
+            }
+            None if host == Host::Home && self.list.target == 0.0 => {
+                self.open_home_menu(x, y, false)
+            }
+            _ => {}
+        }
+    }
+
+    fn tap(&mut self, host: Host, target: Option<Target>, _at: (f32, f32)) {
+        match target {
+            Some(target @ (Target::Favorite(_) | Target::Listed(_) | Target::Cell(_))) => {
+                if !self.editing
+                    && let Some(app) = self.target_app(&target)
+                {
+                    self.launch(app, None);
+                }
+            }
+            Some(Target::Alphabet | Target::MenuBody | Target::SheetHeader) => {}
+            Some(Target::Media(command)) => self.effects.push(Effect::Media(command)),
+            Some(Target::RowMedia) => self.effects.push(Effect::Media(MediaCommand::PlayPause)),
+            Some(Target::OpenPlayer) => {
+                let player = self.media.as_ref().and_then(|media| {
+                    self.all
+                        .iter()
+                        .find(|app| media.names.iter().any(|name| app.is_called(name)))
+                });
+                if let Some(app) = player.cloned() {
+                    self.launch(app, None);
+                }
+            }
+            Some(Target::Notifications) => {
+                self.effects.push(Effect::Run(vec![
+                    "cosmic-ext-tablet-shade".into(),
+                    "open".into(),
+                ]));
+            }
+            Some(Target::Card(i)) => {
+                let Some(card) = self.cards.get(i).cloned() else {
+                    return;
+                };
+                match card.kind {
+                    CardKind::NewApp(id) => {
+                        if let Some(app) = self.app(&id).cloned() {
+                            self.launch(app, None);
+                        }
+                    }
+                    CardKind::Download(path) | CardKind::Storage(path) => {
+                        self.effects.push(Effect::Run(vec![
+                            "xdg-open".into(),
+                            path.to_string_lossy().into_owned(),
+                        ]));
+                        self.cards.remove(i);
+                    }
+                }
+            }
+            Some(Target::CardButton(i)) => {
+                if let Some(CardKind::NewApp(id)) = self.cards.get(i).map(|card| card.kind.clone())
+                {
+                    self.config.pin(&id);
+                    self.cards.remove(i);
+                    self.save();
+                }
+            }
+            Some(Target::CloseCard(i)) => {
+                if i < self.cards.len() {
+                    self.cards.remove(i);
+                }
+            }
+            Some(Target::MenuItem(i)) => self.menu_action(i),
+            Some(Target::MenuField) => {
+                self.focus = Focus::None;
+                self.set_focus(Focus::Rename);
+            }
+            Some(Target::Outside) => self.close_menu(false),
+            Some(Target::Remove(i)) => {
+                if let Some(app) = self.favorites.get(i) {
+                    let id = app.id.clone();
+                    self.config.unpin(&id);
+                    self.save();
+                }
+            }
+            Some(Target::Done) => {
+                self.editing = false;
+                self.place_favorites(false);
+            }
+            Some(Target::SearchField) => {
+                // Ask again even if the field has the focus: the keyboard may have been closed.
+                self.focus = Focus::None;
+                self.set_focus(Focus::Search);
+            }
+            Some(Target::ClearSearch) => {
+                self.query = Field::default();
+                self.find();
+            }
+            None => {
+                if self.editing {
+                    self.editing = false;
+                    self.place_favorites(false);
+                } else if host == Host::Home {
+                    self.show_list(false);
+                }
+            }
+        }
+    }
+
+    // Keyboard
+
+    fn field(&mut self) -> &mut Field {
+        match &mut self.menu {
+            Some(Menu {
+                rename: Some(field),
+                ..
+            }) => field,
+            _ => &mut self.query,
+        }
+    }
+
+    fn renaming(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.rename.is_some())
+    }
+
+    pub fn key(&mut self, key: Key<'_>) {
+        match key {
+            Key::Escape => {
+                if self.menu.is_some() {
+                    self.close_menu(false);
+                } else if self.sheet_is_open() && !self.query.text.is_empty() {
+                    self.query = Field::default();
+                    self.find();
+                } else {
+                    self.go_home(false);
+                }
+            }
+            Key::Enter => {
+                if self.renaming() {
+                    self.menu_action(0);
+                } else if self.menu.is_some() {
+                } else if self.sheet_is_open() {
+                    let typed = !self.query.text.trim().is_empty();
+                    let chosen = self.selected.or(typed.then_some(0));
+                    if let Some(app) = chosen.and_then(|i| self.cells().get(i)).cloned() {
+                        self.launch(app, None);
+                    }
+                } else if let Some(app) = self.selected.and_then(|i| self.favorites.get(i)).cloned()
+                {
+                    self.launch(app, None);
+                }
+            }
+            Key::Backspace => {
+                self.field().text.pop();
+                self.typed();
+            }
+            Key::Text(text) => {
+                if self.menu.is_some() && !self.renaming() {
+                    return;
+                }
+                self.field().text.push_str(text);
+                self.typed();
+            }
+            Key::Up | Key::Down | Key::Left | Key::Right => self.arrow(key),
+        }
+    }
+
+    fn typed(&mut self) {
+        if !self.renaming() {
+            if !self.query.text.is_empty() && !self.sheet_is_open() {
+                self.move_sheet(true, 0.0);
+            }
+            self.grid.jump(0.0);
+            self.find();
+        }
+    }
+
+    fn arrow(&mut self, key: Key<'_>) {
+        if self.menu.is_some() {
+            return;
+        }
+        let sheet = self.sheet_is_open();
+        let (count, columns) = if sheet {
+            (self.cells().len(), self.columns())
+        } else {
+            (self.favorites.len(), 1)
+        };
+        if count == 0 {
+            return;
+        }
+        let last = count - 1;
+        let selected = match (self.selected, key) {
+            (None, _) => 0,
+            (Some(i), Key::Up) => i.saturating_sub(columns),
+            (Some(i), Key::Down) => (i + columns).min(last),
+            (Some(i), Key::Left) if sheet => i.saturating_sub(1),
+            (Some(i), Key::Right) if sheet => (i + 1).min(last),
+            (Some(i), _) => i,
+        };
+        self.selected = Some(selected);
+        if sheet {
+            let top = (selected / columns) as f32 * CELL;
+            let height = self.sheet_size.1 - GRID_TOP - 44.0;
+            let pos = self.grid.pos.clamp(top + CELL - height, top.max(0.0));
+            if pos != self.grid.pos {
+                self.grid.glide_to(pos.clamp(0.0, self.grid.max));
+            }
+        }
+    }
+
+    /// Text from the input method.
+    pub fn compose(&mut self, delete_before: usize, commit: &str, preedit: String) {
+        let field = self.field();
+        // The length is in bytes and may not end between characters if the input method is confused.
+        let mut end = field.text.len().saturating_sub(delete_before);
+        while !field.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        field.text.truncate(end);
+        field.text.push_str(commit);
+        field.preedit = preedit;
+        self.typed();
+    }
+
+    /// The text before the cursor, for the input method.
+    pub fn typed_text(&self) -> &str {
+        match &self.menu {
+            Some(Menu {
+                rename: Some(field),
+                ..
+            }) => &field.text,
+            _ => &self.query.text,
+        }
+    }
+}

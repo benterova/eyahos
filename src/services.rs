@@ -1,0 +1,636 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Everything that talks to other programs over D-Bus. It runs in a thread of its own and sleeps until something happens.
+
+use crate::apps::App;
+use crate::config::APP_ID;
+use calloop::channel;
+use futures_util::StreamExt;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+use tokio::io::Interest;
+use tokio::io::unix::AsyncFd;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use zbus::fdo::{DBusProxy, MonitoringProxy, PropertiesProxy, RequestNameFlags, RequestNameReply};
+use zbus::message::Type;
+use zbus::names::{BusName, InterfaceName};
+use zbus::{Connection, MatchRule, MessageStream};
+use zbus::{OwnedVariant, Variant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Go back to the start view.
+    Home,
+    /// Open the list of all applications.
+    Apps,
+    Search,
+}
+
+impl Command {
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "home" => Self::Home,
+            "apps" => Self::Apps,
+            "search" => Self::Search,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Media {
+    /// Bus name of the player.
+    player: String,
+    /// What the player calls itself: the id of its desktop file, and its name.
+    pub names: [String; 2],
+    pub title: String,
+    pub artist: String,
+    pub art: Option<PathBuf>,
+    pub playing: bool,
+    pub can_next: bool,
+    pub can_previous: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaCommand {
+    PlayPause,
+    Next,
+    Previous,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    id: u32,
+    /// The desktop file id and the name that came with the notification.
+    pub names: [String; 2],
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Command(Command),
+    Media(Option<Media>),
+    Notices(Vec<Notice>),
+    Battery(Option<Battery>),
+    /// A memory card or a stick was mounted here.
+    Mounted(PathBuf),
+    /// It was removed.
+    Unmounted(PathBuf),
+}
+
+pub enum Request {
+    Launch {
+        app: Arc<App>,
+        action: Option<String>,
+        token: Option<String>,
+    },
+    /// Run a program that is not in the list of applications.
+    Run {
+        command: Vec<String>,
+        token: Option<String>,
+    },
+    Media(MediaCommand),
+}
+
+/// Starts the services. Returns `None` if another instance runs, after passing `command` on to it.
+pub fn start(
+    command: Option<Command>,
+    events: channel::Sender<Event>,
+) -> Option<UnboundedSender<Request>> {
+    let (requests, queue) = unbounded_channel();
+    let (started, is_first) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("services".into())
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("cannot start the runtime")
+                .block_on(run(command, events, queue, started));
+        })
+        .expect("cannot start a thread");
+    is_first.recv().unwrap_or(false).then_some(requests)
+}
+
+async fn run(
+    command: Option<Command>,
+    events: channel::Sender<Event>,
+    queue: UnboundedReceiver<Request>,
+    started: mpsc::Sender<bool>,
+) {
+    let session = match Connection::session().await {
+        Ok(session) => match become_the_instance(&session, command, &events).await {
+            Ok(first) => {
+                _ = started.send(first);
+                if !first {
+                    return;
+                }
+                Some(session)
+            }
+            Err(err) => {
+                tracing::error!("cannot offer the D-Bus service: {err}");
+                _ = started.send(true);
+                Some(session)
+            }
+        },
+        Err(err) => {
+            tracing::error!("no session bus: {err}");
+            _ = started.send(true);
+            None
+        }
+    };
+
+    let log = |what: &'static str, result: zbus::Result<()>| {
+        if let Err(err) = result {
+            tracing::warn!("{what}: {err}");
+        }
+    };
+    let (media_commands, media_queue) = unbounded_channel();
+    tokio::join!(
+        async {
+            if let Some(session) = &session {
+                log("media players", media(session, &events, media_queue).await);
+            }
+        },
+        async { log("notifications", notifications(&events).await) },
+        async { log("battery", battery(&events).await) },
+        async { log("storage", mounts(&events).await.map_err(Into::into)) },
+        requests(session.as_ref(), queue, media_commands),
+    );
+}
+
+/// The interface that libcosmic uses for its single instance applications.
+struct Activation(channel::Sender<Event>);
+
+#[zbus::interface(name = "org.freedesktop.DbusActivation")]
+impl Activation {
+    fn activate(&self, _platform_data: HashMap<&str, Variant<'_>>) {
+        _ = self.0.send(Event::Command(Command::Home));
+    }
+
+    fn activate_action(
+        &self,
+        action_name: &str,
+        _parameter: Vec<&str>,
+        _platform_data: HashMap<&str, Variant<'_>>,
+    ) {
+        if let Some(command) = Command::parse(action_name) {
+            _ = self.0.send(Event::Command(command));
+        }
+    }
+}
+
+async fn become_the_instance(
+    session: &Connection,
+    command: Option<Command>,
+    events: &channel::Sender<Event>,
+) -> zbus::Result<bool> {
+    let path = format!("/{}", APP_ID.replace('.', "/"));
+    session
+        .object_server()
+        .at(path.as_str(), Activation(events.clone()))
+        .await?;
+    let reply = DBusProxy::new(session)
+        .await?
+        .request_name(APP_ID.try_into()?, RequestNameFlags::DO_NOT_QUEUE)
+        .await?;
+    if reply != RequestNameReply::Exists {
+        return Ok(true);
+    }
+    let action = match command {
+        Some(Command::Apps) => "apps",
+        Some(Command::Search) => "search",
+        Some(Command::Home) | None => "home",
+    };
+    let no_data = HashMap::<&str, Variant<'_>>::new();
+    session
+        .call_method(
+            Some(APP_ID),
+            path,
+            Some("org.freedesktop.DbusActivation"),
+            "ActivateAction",
+            &(action, Vec::<&str>::new(), no_data),
+        )
+        .await?;
+    Ok(false)
+}
+
+async fn requests(
+    session: Option<&Connection>,
+    mut queue: UnboundedReceiver<Request>,
+    media: UnboundedSender<MediaCommand>,
+) {
+    while let Some(request) = queue.recv().await {
+        let environment = |token: Option<String>| {
+            token.map_or_else(Vec::new, |token| {
+                vec![
+                    ("XDG_ACTIVATION_TOKEN".to_owned(), token.clone()),
+                    ("DESKTOP_STARTUP_ID".to_owned(), token),
+                ]
+            })
+        };
+        match request {
+            Request::Launch { app, action, token } => {
+                let Some(session) = session.cloned() else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let no_files: &[&str] = &[];
+                    let result = cosmic_launch::spawn(
+                        &session,
+                        &*app,
+                        action.as_deref(),
+                        &[],
+                        None,
+                        environment(token),
+                        no_files,
+                    )
+                    .await;
+                    if let Err(err) = result {
+                        tracing::error!("cannot start {}: {err:?}", app.id);
+                    }
+                });
+            }
+            Request::Run { command, token } => {
+                let Some((program, arguments)) = command.split_first() else {
+                    continue;
+                };
+                let mut process = std::process::Command::new(program);
+                process.args(arguments).envs(environment(token));
+                tokio::spawn(cosmic_launch::process::spawn(process));
+            }
+            Request::Media(command) => _ = media.send(command),
+        }
+    }
+}
+
+const PLAYER_PREFIX: &str = "org.mpris.MediaPlayer2.";
+const PLAYER_PATH: &str = "/org/mpris/MediaPlayer2";
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+
+/// Follows the media players on the bus and reports the one that matters.
+async fn media(
+    session: &Connection,
+    events: &channel::Sender<Event>,
+    mut commands: UnboundedReceiver<MediaCommand>,
+) -> zbus::Result<()> {
+    let dbus = DBusProxy::new(session).await?;
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface("org.freedesktop.DBus.Properties")
+        .member("PropertiesChanged")
+        .path(PLAYER_PATH)
+        .build()?;
+    let mut changes = MessageStream::for_match_rule(rule, session, None).await?;
+    let mut owners = dbus.receive_name_owner_changed().await?;
+
+    // The player that changed last is at the end. The key is its unique name.
+    let mut players: Vec<(String, Media)> = Vec::new();
+    for name in dbus.list_names().await? {
+        if name.starts_with(PLAYER_PREFIX)
+            && let Ok(owner) = dbus.get_name_owner(name.as_ref()).await
+            && let Some(player) = read_player(session, name.as_str()).await
+        {
+            players.push((owner.to_string(), player));
+        }
+    }
+    let mut shown = None;
+    loop {
+        // What plays wins, and among those the latest.
+        let current = players
+            .iter()
+            .rev()
+            .find(|(_, player)| player.playing)
+            .or_else(|| players.last())
+            .map(|(_, player)| player.clone())
+            .filter(|player| !player.title.is_empty());
+        if current != shown {
+            shown.clone_from(&current);
+            _ = events.send(Event::Media(current));
+        }
+
+        tokio::select! {
+            Some(change) = owners.next() => {
+                let Ok(args) = change.args() else { continue };
+                let name = args.name().as_str();
+                if !name.starts_with(PLAYER_PREFIX) {
+                    continue;
+                }
+                players.retain(|(_, player)| player.player != name);
+                if let Some(owner) = args.new_owner().as_ref()
+                    && let Some(player) = read_player(session, name).await
+                {
+                    players.push((owner.to_string(), player));
+                }
+            }
+            Some(Ok(change)) = changes.next() => {
+                let Some(sender) = change.header().sender().map(ToString::to_string) else { continue };
+                let Some(at) = players.iter().position(|(owner, _)| *owner == sender) else { continue };
+                let (owner, old) = players.remove(at);
+                match read_player(session, &old.player).await {
+                    Some(player) if player.playing => players.push((owner, player)),
+                    Some(player) => players.insert(at, (owner, player)),
+                    None => {}
+                }
+            }
+            Some(command) = commands.recv() => {
+                let Some(player) = &shown else { continue };
+                let method = match command {
+                    MediaCommand::PlayPause => "PlayPause",
+                    MediaCommand::Next => "Next",
+                    MediaCommand::Previous => "Previous",
+                };
+                // A player that hangs must not hold up the others.
+                let (session, player) = (session.clone(), player.player.clone());
+                tokio::spawn(async move {
+                    let result = session.call_method(Some(player.as_str()), PLAYER_PATH, Some(PLAYER), method, &()).await;
+                    if let Err(err) = result {
+                        tracing::warn!("{player}: {err}");
+                    }
+                });
+            }
+            else => return Ok(()),
+        }
+    }
+}
+
+async fn read_player(session: &Connection, name: &str) -> Option<Media> {
+    let properties = PropertiesProxy::builder(session)
+        .destination(BusName::try_from(name.to_owned()).ok()?)
+        .path(PLAYER_PATH)
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+        .ok()?;
+    let read = async {
+        let player = properties
+            .get_all(InterfaceName::from_static_str(PLAYER).ok()?)
+            .await
+            .ok()?;
+        let root = properties
+            .get_all(InterfaceName::from_static_str("org.mpris.MediaPlayer2").ok()?)
+            .await
+            .unwrap_or_default();
+        Some((player, root))
+    };
+    let (player, root) = tokio::time::timeout(std::time::Duration::from_secs(2), read)
+        .await
+        .ok()??;
+
+    let text = |map: &HashMap<String, OwnedVariant>, key: &str| {
+        map.get(key)
+            .and_then(|value| value.downcast_ref::<&str>().ok())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let flag = |key: &str| {
+        player
+            .get(key)
+            .is_some_and(|value| value.downcast_ref::<bool>().unwrap_or(false))
+    };
+    let metadata: HashMap<String, OwnedVariant> = player
+        .get("Metadata")
+        .and_then(|value| value.try_clone().ok())
+        .and_then(|value| value.try_into().ok())
+        .unwrap_or_default();
+    let artists: Vec<String> = metadata
+        .get("xesam:artist")
+        .and_then(|value| value.try_clone().ok())
+        .and_then(|value| value.try_into().ok())
+        .unwrap_or_default();
+    let status = text(&player, "PlaybackStatus");
+    Some(Media {
+        player: name.to_owned(),
+        names: [text(&root, "DesktopEntry"), text(&root, "Identity")],
+        title: if status == "Stopped" {
+            String::new()
+        } else {
+            text(&metadata, "xesam:title")
+        },
+        artist: artists.join(", "),
+        art: file_path(&text(&metadata, "mpris:artUrl")),
+        playing: status == "Playing",
+        can_next: flag("CanGoNext"),
+        can_previous: flag("CanGoPrevious"),
+    })
+}
+
+/// The path of a `file://` address. Covers from the network are not loaded.
+pub fn file_path(url: &str) -> Option<PathBuf> {
+    let path = url.strip_prefix("file://")?;
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let Some((first, tail)) = rest.split_first() {
+        let code = (*first == b'%')
+            .then(|| tail.get(..2))
+            .flatten()
+            .and_then(|code| u8::from_str_radix(std::str::from_utf8(code).ok()?, 16).ok());
+        bytes.push(code.unwrap_or(*first));
+        rest = if code.is_some() { &tail[2..] } else { tail };
+    }
+    Some(PathBuf::from(String::from_utf8(bytes).ok()?))
+}
+
+/// Keeps the list of notifications that were not dismissed yet.
+///
+/// cosmic-notifications hands notifications only to applets of the panel. The home screen is none, so it asks the bus for
+/// a copy of the calls that applications make to the notification service, and of nothing else.
+async fn notifications(events: &channel::Sender<Event>) -> zbus::Result<()> {
+    const NAME: &str = "org.freedesktop.Notifications";
+    let bus = Connection::session().await?;
+    let rules = [
+        MatchRule::builder()
+            .msg_type(Type::MethodCall)
+            .interface(NAME)
+            .member("Notify")
+            .build()?,
+        MatchRule::builder()
+            .msg_type(Type::MethodReturn)
+            .sender(NAME)
+            .build()?,
+        MatchRule::builder()
+            .msg_type(Type::Signal)
+            .interface(NAME)
+            .member("NotificationClosed")
+            .build()?,
+    ];
+    let mut messages = MessageStream::from(&bus);
+    MonitoringProxy::new(&bus)
+        .await?
+        .become_monitor(&rules, 0)
+        .await?;
+
+    let mut list: Vec<Notice> = Vec::new();
+    // Calls without an answer: the caller, the number of the call, and the notification.
+    let mut pending: Vec<(String, u32, Notice)> = Vec::new();
+    while let Some(message) = messages.next().await {
+        let Ok(message) = message else { continue };
+        let header = message.header();
+        match message.message_type() {
+            Type::MethodCall if header.member().is_some_and(|member| member == "Notify") => {
+                type Body<'a> = (
+                    &'a str,
+                    u32,
+                    &'a str,
+                    &'a str,
+                    &'a str,
+                    Vec<&'a str>,
+                    HashMap<&'a str, Variant<'a>>,
+                    i32,
+                );
+                let body = message.body();
+                let Ok((app, id, _icon, summary, _body, _actions, hints, _timeout)) =
+                    body.deserialize::<Body<'_>>()
+                else {
+                    continue;
+                };
+                if matches!(hints.get("transient"), Some(Variant::Bool(true))) {
+                    continue;
+                }
+                let entry = match hints.get("desktop-entry") {
+                    Some(Variant::Str(entry)) => entry.trim_end_matches(".desktop").to_owned(),
+                    _ => String::new(),
+                };
+                let notice = Notice {
+                    id,
+                    names: [entry, app.to_owned()],
+                    summary: summary.to_owned(),
+                };
+                let sender = header.sender().map(ToString::to_string).unwrap_or_default();
+                if pending.len() > 32 {
+                    pending.remove(0);
+                }
+                pending.push((sender, message.primary_header().serial_num().get(), notice));
+            }
+            Type::MethodReturn => {
+                let (Some(to), Some(serial)) = (header.destination(), header.reply_serial()) else {
+                    continue;
+                };
+                let Some(at) = pending
+                    .iter()
+                    .position(|(sender, call, _)| to.as_str() == sender && *call == serial.get())
+                else {
+                    continue;
+                };
+                let (.., mut notice) = pending.remove(at);
+                let Ok(id) = message.body().deserialize::<u32>() else {
+                    continue;
+                };
+                notice.id = id;
+                list.retain(|old| old.id != id);
+                list.push(notice);
+                if list.len() > 100 {
+                    list.remove(0);
+                }
+                _ = events.send(Event::Notices(list.clone()));
+            }
+            Type::Signal => {
+                let Ok((id, _reason)) = message.body().deserialize::<(u32, u32)>() else {
+                    continue;
+                };
+                let count = list.len();
+                list.retain(|notice| notice.id != id);
+                if list.len() != count {
+                    _ = events.send(Event::Notices(list.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+async fn battery(events: &channel::Sender<Event>) -> zbus::Result<()> {
+    const PATH: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
+    let system = Connection::system().await?;
+    let properties = PropertiesProxy::builder(&system)
+        .destination("org.freedesktop.UPower")
+        .path(PATH)
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await?;
+    let mut changes = properties.receive_properties_changed().await?;
+    let mut shown = None;
+    loop {
+        let device = InterfaceName::from_static_str("org.freedesktop.UPower.Device")?;
+        let device = properties.get_all(device).await?;
+        let get = |key: &str| device.get(key);
+        let present =
+            get("IsPresent").is_some_and(|value| value.downcast_ref::<bool>().unwrap_or(false));
+        let percent = get("Percentage").and_then(|value| value.downcast_ref::<f64>().ok());
+        // 1 is charging, 4 is full, 5 is waiting to charge.
+        let state = get("State")
+            .and_then(|value| value.downcast_ref::<u32>().ok())
+            .unwrap_or(0);
+        let battery = percent.filter(|_| present).map(|percent| Battery {
+            percent: percent.round().clamp(0.0, 100.0) as u8,
+            charging: matches!(state, 1 | 4 | 5),
+        });
+        if battery != shown {
+            shown = battery;
+            _ = events.send(Event::Battery(battery));
+        }
+        if changes.next().await.is_none() {
+            return Ok(());
+        }
+    }
+}
+
+/// The kernel reports changes of the mount table through a file, so this needs no other service and no polling.
+async fn mounts(events: &channel::Sender<Event>) -> std::io::Result<()> {
+    let read = || -> std::io::Result<Vec<PathBuf>> {
+        Ok(removable(&std::fs::read_to_string("/proc/self/mountinfo")?))
+    };
+    let table = std::fs::File::open("/proc/self/mountinfo")?;
+    // SAFETY: The file stays open and the same for as long as the `AsyncFd` owns it.
+    let table = unsafe { AsyncFd::register_with_interest(table, Interest::PRIORITY) }?;
+    let mut known = read()?;
+    loop {
+        table.ready(Interest::PRIORITY).await?.clear_ready();
+        let now = read()?;
+        for path in now.iter().filter(|path| !known.contains(path)) {
+            _ = events.send(Event::Mounted(path.clone()));
+        }
+        for path in known.iter().filter(|path| !now.contains(path)) {
+            _ = events.send(Event::Unmounted(path.clone()));
+        }
+        known = now;
+    }
+}
+
+/// The mount points of memory cards and sticks.
+fn removable(mountinfo: &str) -> Vec<PathBuf> {
+    mountinfo
+        .lines()
+        .filter_map(|line| line.split(' ').nth(4))
+        .filter(|path| path.starts_with("/run/media/") || path.starts_with("/media/"))
+        .map(|path| PathBuf::from(path.replace("\\040", " ")))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_become_paths() {
+        let path = file_path("file:///tmp/Album%20Art/a%C3%A9.png").unwrap();
+        assert_eq!(path, PathBuf::from("/tmp/Album Art/aé.png"));
+        assert_eq!(file_path("file:///a%zz"), Some(PathBuf::from("/a%zz")));
+        assert_eq!(file_path("https://example.org/a.png"), None);
+    }
+
+    #[test]
+    fn removable_media_are_found_in_the_mount_table() {
+        let table = "36 35 98:0 / / rw shared:1 - ext4 /dev/root rw\n\
+                     90 36 179:1 / /run/media/ben/SD\\040CARD rw,nosuid shared:5 - exfat /dev/mmcblk1p1 rw\n";
+        assert_eq!(removable(table), [PathBuf::from("/run/media/ben/SD CARD")]);
+    }
+}
