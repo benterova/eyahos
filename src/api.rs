@@ -269,6 +269,11 @@ pub async fn profiles() -> Result<(Vec<Profile>, String)> {
     Ok((profiles.unwrap_or_default(), current.id))
 }
 
+/// Starts with an empty account and leaves the others as they are. Nobody is its operator yet.
+pub async fn add_profile() -> Result<()> {
+    call("PUT", "profiles/", &[]).await.map(drop)
+}
+
 pub async fn switch_profile(id: &str) -> Result<()> {
     post(&format!("profiles/{}", segment(id))).await
 }

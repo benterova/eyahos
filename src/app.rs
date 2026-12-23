@@ -120,6 +120,9 @@ pub enum Message {
     Received(Result<usize, Error>),
     Profiles(Result<(Vec<Profile>, String), Error>),
     SwitchProfile(String),
+    AddProfile,
+    Grant,
+    Granted(open::Grant),
 }
 
 #[derive(Clone, Debug)]
@@ -140,6 +143,10 @@ pub struct App {
     pub target: Option<bool>,
     /// tailscaled has refused a change. This is known in advance only for the usual case.
     refused: bool,
+    /// polkit is asking for the password.
+    pub granting: bool,
+    /// What the person wanted when the permission was missing
+    retry: Option<Message>,
     pub login: Option<Login>,
     pub login_slow: bool,
     login_count: u32,
@@ -232,6 +239,20 @@ impl App {
             .map(action::app)
     }
 
+    /// Runs a change. Without the permission it first explains how to get it, and continues afterwards.
+    fn change(
+        &mut self,
+        message: Message,
+        future: impl Future<Output = Result<(), Error>> + Send + 'static,
+    ) -> Task<Message> {
+        self.retry = Some(message);
+        if !self.refused && !self.may_change() {
+            self.page = Page::Access;
+            return Task::none();
+        }
+        act(future)
+    }
+
     fn failed(&mut self, error: Error) -> Task<Message> {
         match error {
             Error::Denied => {
@@ -297,6 +318,9 @@ impl App {
         }
         if self.may_change() && self.page == Page::Access {
             self.page = Page::Devices;
+            if let Some(message) = self.retry.take() {
+                tasks.push(cosmic::task::message(action::app(message)));
+            }
         }
         if self.target.is_some_and(|target| target == phase.is_on()) || !phase.can_toggle() {
             self.target = None;
@@ -415,6 +439,7 @@ impl App {
         } else {
             self.page = Page::Devices;
         }
+        self.retry = None;
         Task::none()
     }
 }
@@ -455,6 +480,8 @@ impl cosmic::Application for App {
             asks_logout: false,
             target: None,
             refused: false,
+            granting: false,
+            retry: None,
             login: None,
             login_slow: false,
             login_count: 0,
@@ -552,12 +579,18 @@ impl cosmic::Application for App {
                 if self.phase() == Phase::NeedsLogin {
                     return self.update(Message::Login(Login::Here));
                 }
-                self.target = Some(on);
-                return act(api::edit(Edit::WantRunning(on)));
+                if self.may_change() {
+                    self.target = Some(on);
+                }
+                return self.change(message, api::edit(Edit::WantRunning(on)));
             }
-            Message::Edit(edit) => return act(api::edit(edit)),
+            Message::Edit(ref edit) => {
+                let edit = api::edit(edit.clone());
+                return self.change(message, edit);
+            }
             Message::Changed(Ok(())) => {
                 self.refused = false;
+                self.retry = None;
                 if self.page == Page::Account {
                     return self.update_profiles();
                 }
@@ -565,14 +598,22 @@ impl cosmic::Application for App {
             Message::Changed(Err(error)) => {
                 self.target = None;
                 self.end_login();
+                if error != Error::Denied {
+                    self.retry = None;
+                }
                 return self.failed(error);
             }
             Message::Login(login) => {
                 self.end_login();
+                let start = self.change(message, api::login());
+                if self.page == Page::Access {
+                    return start;
+                }
+                self.page = Page::Devices;
                 self.login = Some(login);
                 self.login_count = self.login_count.wrapping_add(1);
                 return Task::batch([
-                    act(api::login()),
+                    start,
                     later(LOGIN_PATIENCE, Message::LoginSlow(self.login_count)),
                     self.continue_login(),
                 ]);
@@ -588,6 +629,7 @@ impl cosmic::Application for App {
             Message::AskLogout => self.asks_logout = true,
             Message::Logout => {
                 self.asks_logout = false;
+                self.retry = None;
                 self.page = Page::Devices;
                 return act(api::logout());
             }
@@ -697,12 +739,34 @@ impl cosmic::Application for App {
                 return Task::batch([done, self.update_files()]);
             }
             Message::Profiles(profiles) => {
-                (self.profiles, self.profile) = profiles.unwrap_or_default();
+                // Without the permission the last list stays, so that the way back to the other account does not vanish.
+                if let Ok(profiles) = profiles {
+                    (self.profiles, self.profile) = profiles;
+                }
             }
-            Message::SwitchProfile(id) => {
-                return cosmic::task::future(async move {
-                    action::app(Message::Changed(api::switch_profile(&id).await))
+            Message::SwitchProfile(ref id) => {
+                let id = id.clone();
+                if self.may_change() {
+                    self.profile.clone_from(&id);
+                }
+                return self.change(message, async move { api::switch_profile(&id).await });
+            }
+            Message::AddProfile => {
+                self.page = Page::Devices;
+                return self.change(message, api::add_profile());
+            }
+            Message::Grant => {
+                self.granting = true;
+                return cosmic::task::future(async {
+                    action::app(Message::Granted(open::become_operator().await))
                 });
+            }
+            Message::Granted(result) => {
+                self.granting = false;
+                // After a success tailscaled tells the new operator, and that closes the page.
+                if result == open::Grant::Failed {
+                    return self.toast(fl!("access-failed"));
+                }
             }
         }
         Task::none()

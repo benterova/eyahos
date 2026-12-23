@@ -951,6 +951,7 @@ dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
  "jiff 1.0.3",
+ "libc",
  "libcosmic",
  "percent-encoding",
  "rust-embed",

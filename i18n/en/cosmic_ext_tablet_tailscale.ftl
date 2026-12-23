@@ -39,14 +39,17 @@ approval-body = This network checks new devices. Once somebody has approved this
 logout = Sign out
 logout-title = Sign out of Tailscale?
 logout-body = This tablet leaves the network and disconnects. Signing in again needs the browser or your phone.
-logout-operator = Signing out also removes this user's permission to change Tailscale. Before you can sign in again, somebody has to run this in a terminal: { $command }
+logout-operator = Before the next sign-in, the tablet asks for your password or PIN, because the permission to change Tailscale belongs to the account.
 cancel = Cancel
 
 # Problems
 daemon-title = The Tailscale service is not running
 daemon-body = This page continues by itself as soon as the service runs. To start it, run this in a terminal:
 access-title = This user may not change Tailscale
-access-body = You can look at everything, but changes need permission. Run this once in a terminal, then try again:
+access-body = You can look at everything, but changes need permission. The tablet asks for your password or PIN once.
+access-allow = Allow this tablet's user to manage Tailscale
+access-command = If that does not work, run this in a terminal:
+access-failed = The permission was not given
 access-short = Changes are not allowed yet
 access-show = Show how
 socket-body = The service runs, but this user may not talk to it. Check the permissions of /run/tailscale.
@@ -140,4 +143,5 @@ files-sending = Being sent
 account = Account
 accounts-body = Accounts that are signed in on this tablet. Only one is active at a time.
 account-active = Active
-account-operator = An account in which this user has no permission yet asks for it after the switch.
+account-operator = The permission to change Tailscale belongs to the account. After adding or changing the account, the tablet may ask for your password or PIN.
+account-add = Add account

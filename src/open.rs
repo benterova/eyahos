@@ -6,6 +6,32 @@ use std::io;
 use std::process::Stdio;
 use tokio::process::Command;
 
+/// The helper that makes this user the operator. polkit asks for the password.
+const OPERATOR: &str = "/usr/libexec/cosmic-ext-tablet-tailscale-operator";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grant {
+    Done,
+    /// The person has closed the question.
+    Dismissed,
+    Failed,
+}
+
+pub async fn become_operator() -> Grant {
+    let result = Command::new("pkexec")
+        .arg(OPERATOR)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    match result.ok().and_then(|status| status.code()) {
+        Some(0) => Grant::Done,
+        Some(126) => Grant::Dismissed,
+        _ => Grant::Failed,
+    }
+}
+
 /// Keeps the terminal open if the connection fails, so that the reason can be read.
 const SSH: &str = r#"ssh -l "$1" -- "$2" || { printf '\n%s ' "$3"; read -r _; }"#;
 

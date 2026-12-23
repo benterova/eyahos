@@ -333,7 +333,7 @@ impl App {
                 None,
                 Page::Settings,
             ));
-            if phase != Phase::NeedsLogin || self.profiles.len() > 1 {
+            if phase != Phase::NeedsLogin || !self.profiles.is_empty() {
                 links.push(link(
                     "system-users-symbolic",
                     fl!("account"),
@@ -822,7 +822,8 @@ impl App {
                 .filter(|x| !x.name.is_empty())
                 .map(|profile| {
                     let (name, network) = profile_name(profile);
-                    let chosen = profile.id == self.profile;
+                    // Without a sign-in the current account is a new one that has no name yet.
+                    let chosen = profile.id == self.profile && self.phase() != Phase::NeedsLogin;
                     let message = (!chosen).then(|| Message::SwitchProfile(profile.id.clone()));
                     let detail = if chosen {
                         Some(fl!("account-active"))
@@ -838,10 +839,14 @@ impl App {
                     )
                 }),
         );
-        if self.profiles.len() > 1 {
-            items.push(note(fl!("account-operator")));
-        }
         if self.phase() != Phase::NeedsLogin {
+            items.push(text_button(
+                Some("list-add-symbolic"),
+                fl!("account-add"),
+                Tone::Plain,
+                Some(Message::AddProfile),
+            ));
+            items.push(note(fl!("account-operator")));
             items.push(text_button(
                 Some("system-log-out-symbolic"),
                 fl!("logout"),
@@ -857,16 +862,24 @@ impl App {
             "dialog-warning-symbolic",
             fl!("access-title"),
             fl!("access-body"),
-            vec![command(&self.operator_command())],
+            vec![
+                text_button(
+                    Some("dialog-password-symbolic"),
+                    fl!("access-allow"),
+                    Tone::Accent,
+                    (!self.granting).then_some(Message::Grant),
+                ),
+                note(fl!("access-command")),
+                command(&self.operator_command()),
+            ],
         )
     }
 
     pub fn view_logout(&self) -> Element<'_, Message> {
-        let command = self.operator_command();
         widget::dialog()
             .title(fl!("logout-title"))
             .body(fl!("logout-body"))
-            .control(text::body(fl!("logout-operator", command = command)))
+            .control(text::body(fl!("logout-operator")))
             .primary_action(text_button(
                 None,
                 fl!("logout"),

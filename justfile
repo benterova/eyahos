@@ -10,6 +10,8 @@ default:
 
 install:
     install -Dm0755 {{target / name}} {{rootdir + prefix}}/bin/{{name}}
+    install -Dm0755 {{target / name}}-operator {{rootdir + prefix}}/libexec/{{name}}-operator
+    install -Dm0644 data/polkit/{{appid}}.policy {{rootdir + prefix}}/share/polkit-1/actions/{{appid}}.policy
     install -Dm0644 data/{{appid}}.desktop {{rootdir + prefix}}/share/applications/{{appid}}.desktop
     install -Dm0644 -t {{icons}}/scalable/apps data/icons/scalable/apps/*.svg
     install -Dm0644 -t {{icons}}/symbolic/apps data/icons/symbolic/apps/*.svg
