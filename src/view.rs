@@ -149,7 +149,7 @@ fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32)
     let hour = if state.clock_24h {
         format!("{:02}", now.hour())
     } else {
-        ((now.hour() + 11) % 12 + 1).to_string()
+        format!("{:02}", (now.hour() + 11) % 12 + 1)
     };
     let minute = format!("{:02}", now.minute());
 
