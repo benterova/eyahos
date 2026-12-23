@@ -224,6 +224,14 @@ fn is_web_id(id: &str) -> bool {
 
 const WEB_BROWSERS: [&str; 5] = ["brave", "chrome", "chromium", "msedge", "vivaldi"];
 
+/// The browser of the Chromium family that a program is, by its name.
+pub fn browser(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    WEB_BROWSERS
+        .into_iter()
+        .find(|browser| lower.split(['-', '.', ' ']).any(|word| word == *browser))
+}
+
 /// The browser that a web application belongs to, by its id.
 pub fn web_browser(id: &str) -> Option<&'static str> {
     let lower = id.to_ascii_lowercase();

@@ -6,7 +6,7 @@
 //! bus name says more. Which of several windows of a browser plays is told by their titles, which contain the title of
 //! what plays as long as its tab is in front.
 
-use crate::apps::{App, fold, web_browser};
+use crate::apps::{App, browser, fold, web_browser};
 use crate::services::Media;
 use crate::tasks::Task;
 use std::path::Path;
@@ -90,21 +90,22 @@ pub fn find<'a>(
         best(&|app| app.kinship(name)).or_else(|| best(&|app| app.is_called(name).into()))
     });
 
+    // Browsers have several names: `brave`, `brave-browser`, `brave-browser-stable`.
+    let family = media.names().find_map(browser);
+    let is_family =
+        |id: &str| family.is_some() && web_browser(id).is_none() && browser(id) == family;
+    let app = app.or_else(|| apps.iter().find(|app| is_family(&app.id)));
+
     let own = |task: &&Task| {
         let same = |app: &App| task.app.as_ref().is_some_and(|other| other.id == app.id);
         app.is_some_and(|app| same(app) || app.kinship(&task.app_id) > 0)
+            || is_family(&task.app_id)
             || media
                 .names()
                 .any(|name| name.eq_ignore_ascii_case(&task.app_id))
     };
     // Web applications run in the process of their browser and play in its name.
-    let web = |task: &&Task| {
-        web_browser(&task.app_id).is_some_and(|browser| {
-            media
-                .names()
-                .any(|name| name.to_ascii_lowercase().contains(browser))
-        })
-    };
+    let web = |task: &&Task| family.is_some() && web_browser(&task.app_id) == family;
     let candidates = || tasks.iter().filter(own).chain(tasks.iter().filter(web));
 
     let title = fold(&media.title);
@@ -213,6 +214,9 @@ mod tests {
         assert_eq!(found(&brave, &tasks, None), web);
         let hidden = media("Another", ["", "Brave"], &["brave"]);
         assert_eq!(found(&hidden, &tasks, Some(1)), web);
+        // Without a title or a source it is the browser itself.
+        let browser = ("brave-browser".into(), Some(2));
+        assert_eq!(found(&hidden, &tasks, None), browser);
         let alone = windows(&[("brave-abcd-Default", "Music")]);
         assert_eq!(found(&hidden, &alone, None), web);
         // Another browser has nothing to do with it.
