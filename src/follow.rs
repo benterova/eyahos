@@ -80,6 +80,8 @@ pub struct Snapshot {
     pub state: State,
     pub prefs: Arc<Prefs>,
     pub status: Arc<Status>,
+    /// A newer status is on its way.
+    pub outdated: bool,
     pub login_url: String,
     /// Titles of problems that keep the connection from working
     pub warnings: Vec<String>,
@@ -254,6 +256,7 @@ async fn session(detail: Detail, out: &mut Sender<Snapshot>) -> Result<(), Optio
             biased;
             () = sleep_until(refresh_at), if refresh.is_some() => {
                 refresh = None;
+                snapshot.outdated = false;
                 let peers = detail == Detail::Full || !snapshot.prefs.exit_node_id.is_empty();
                 match api::status(peers).await {
                     Ok(status) => snapshot.status = Arc::new(status),
@@ -269,6 +272,7 @@ async fn session(detail: Detail, out: &mut Sender<Snapshot>) -> Result<(), Optio
                 if change.status {
                     // The first change decides, so that a steady stream of them cannot delay this forever.
                     refresh.get_or_insert_with(|| Instant::now() + SETTLE);
+                    snapshot.outdated = true;
                 }
                 if !change.visible {
                     continue;

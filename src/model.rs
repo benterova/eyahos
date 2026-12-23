@@ -224,6 +224,14 @@ impl Snapshot {
             .and_then(|id| self.device(id))
     }
 
+    /// An exit node is chosen, but there is no device for it.
+    pub fn lacks_exit_node(&self) -> bool {
+        self.phase() == Phase::Connected
+            && !self.outdated
+            && !self.prefs.exit_node_id.is_empty()
+            && self.exit_node().is_none()
+    }
+
     /// Exit nodes in the network itself
     pub fn own_exit_nodes(&self) -> Vec<&Device> {
         let mut nodes = self.devices("");

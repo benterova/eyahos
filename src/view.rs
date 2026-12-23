@@ -224,8 +224,10 @@ impl App {
                         Some(fl!("exit-node-note", name = exit_node_name(node)))
                     }
                     Some(node) => Some(fl!("exit-node-offline-note", name = exit_node_name(node))),
-                    None if self.now.prefs.exit_node_id.is_empty() => None,
-                    None => Some(fl!("exit-node-gone-note")),
+                    None => self
+                        .now
+                        .lacks_exit_node()
+                        .then(|| fl!("exit-node-gone-note")),
                 },
                 |warning| Some(fl!("warning", text = warning.as_str())),
             ),

@@ -28,7 +28,7 @@ const NEEDS_WINDOW: u8 = 2;
 fn detail(now: &Snapshot) -> String {
     match (now.phase(), now.exit_node()) {
         (Phase::Connected, Some(node)) => fl!("tile-exit-node", name = exit_node_name(node)),
-        (Phase::Connected, None) if !now.prefs.exit_node_id.is_empty() => {
+        (Phase::Connected, None) if now.lacks_exit_node() => {
             fl!("tile-exit-node-gone")
         }
         _ => now.summary(),
@@ -69,8 +69,10 @@ async fn status(watch: bool) -> ExitCode {
     let print_all = async {
         let mut last = String::new();
         while let Some(now) = snapshots.next().await {
-            // Before the status arrives, the name of the exit node is missing.
-            if now.phase() == Phase::Unknown {
+            // The name of a new exit node comes a moment later.
+            let nameless = !now.prefs.exit_node_id.is_empty() && now.exit_node().is_none();
+            let waits = now.phase() == Phase::Connected && now.outdated && nameless;
+            if now.phase() == Phase::Unknown || waits {
                 continue;
             }
             let line = line(&now);
