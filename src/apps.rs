@@ -52,11 +52,17 @@ fn unit(p: &Path) -> String {
     p.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// Every group with an application in it.
+/// Units of other kinds, such as `run-u12.service` from systemd-run, can hold an application too. The parts of the desktop
+/// are left out here.
+fn is_app(unit: &str) -> bool {
+    !unit.starts_with("cosmic-") && !unit.ends_with(".slice") && !unit.contains("@autostart")
+}
+
+/// Every group with an application in it, or with a helper service that never gets a window and so is never changed.
 pub fn leaves(uid: u32) -> Vec<PathBuf> {
     let mut all = children(&app_slice(uid));
     all.extend(slices(uid).iter().flat_map(|s| children(s)));
-    all.retain(|p| unit(p).starts_with("app-") && !unit(p).ends_with(".slice") && !unit(p).contains("@autostart"));
+    all.retain(|p| is_app(&unit(p)));
     all
 }
 
@@ -70,6 +76,7 @@ pub fn with_slice(leaf: &Path) -> Vec<PathBuf> {
 pub fn scan(uid: u32) -> Vec<Group> {
     let mut owner: HashMap<u32, usize> = HashMap::new();
     let mut groups: Vec<Group> = vec![];
+    let (mut handlers, mut moved) = (vec![], vec![]);
     for d in leaves(uid) {
         let pids: Vec<u32> = read(d.join("cgroup.procs")).lines().filter_map(|l| l.parse().ok()).collect();
         if pids.is_empty() {
@@ -78,9 +85,19 @@ pub fn scan(uid: u32) -> Vec<Group> {
         let mut names = vec![plain(&unit_name(&unit(&d)))];
         for p in &pids {
             owner.insert(*p, groups.len());
+            let exe = std::fs::read_link(format!("/proc/{p}/exe")).unwrap_or_default();
+            let program = exe.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+            if program.ends_with("crashpad_handler") {
+                handlers.push((*p, groups.len(), dir));
+            } else if unit(&d).ends_with(&format!("-{p}.scope")) {
+                moved.push((*p, groups.len(), dir));
+            }
+            names.push(plain(&program));
             let cmd = read(format!("/proc/{p}/cmdline"));
             let mut args = cmd.split('\0');
-            names.push(plain(args.next().unwrap_or("").rsplit('/').next().unwrap_or("")));
+            // Chromium separates its arguments with spaces.
+            names.push(plain(args.next().unwrap_or("").split(' ').next().unwrap_or("").rsplit('/').next().unwrap_or("")));
             // Scripts: the name of the script says more than the name of the interpreter.
             if let Some(a) = args.next().filter(|a| a.starts_with('/')) {
                 names.push(plain(a.rsplit('/').next().unwrap_or("")))
@@ -103,6 +120,14 @@ pub fn scan(uid: u32) -> Vec<Group> {
         let parent = stat.rsplit(") ").next().and_then(|s| s.split(' ').nth(1)?.parse::<u32>().ok());
         if let Some(o) = parent.and_then(|q| owner.get(&q)) {
             let (a, b) = (top(&root, *g), top(&root, *o));
+            root[a.max(b)] = a.min(b);
+        }
+    }
+    // Chromium and Electron move their first process to a group named after its number. When it was started without a shell
+    // around it, only its crash handler stays behind, started right after it from the same folder.
+    for (p, g, dir) in &handlers {
+        if let Some((_, m, _)) = moved.iter().filter(|(q, _, d)| q < p && d == dir).max_by_key(|(q, ..)| *q) {
+            let (a, b) = (top(&root, *g), top(&root, *m));
             root[a.max(b)] = a.min(b);
         }
     }
@@ -141,6 +166,21 @@ pub fn find(groups: &[Group], app_id: &str) -> Vec<usize> {
     (0..groups.len()).filter(|i| best > 0 && scores[*i] == best).collect()
 }
 
+/// The application that a sound stream belongs to. Nothing means: unknown, so better slow down nobody.
+pub fn find_stream(groups: &[Group], s: &crate::audio::Stream) -> Vec<usize> {
+    let bin = plain(&s.binary);
+    for p in s.pids.iter().filter(|p| **p > 1) {
+        // The number can come from inside a sandbox and then name a stranger here, so the program has to fit as well.
+        if let Some(i) = groups.iter().position(|g| g.pids.contains(p) && (bin.is_empty() || g.names.contains(&bin))) {
+            return vec![i];
+        }
+    }
+    if !s.app_id.is_empty() {
+        return find(groups, &s.app_id);
+    }
+    if ["electron", "chrome", "chromium", "brave"].contains(&bin.as_str()) { vec![] } else { find(groups, &s.binary) }
+}
+
 pub fn compositor(uid: u32) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     std::fs::read_dir("/proc")
@@ -171,7 +211,19 @@ mod tests {
     fn units() {
         assert_eq!(unit_name("app-brave_browser@Ab12.service"), "brave_browser");
         assert_eq!(unit_name("app-org.chromium.Chromium-13198.scope"), "org.chromium.Chromium");
+        assert_eq!(unit_name("app-flatpak-com.github.x.teams_for_linux-2577453980.scope"), "flatpak-com.github.x.teams_for_linux");
         assert_eq!(unit_name("app-geoclue\\x2ddemo@x.service"), "geoclue-demo");
+    }
+    #[test]
+    fn sound() {
+        let mut l = [g(&["org.chromium.Chromium", "brave"]), g(&["flatpak-com.github.IsmaelMartinez.teams_for_linux", "bwrap", "teams-for-linux"])];
+        l[0].pids = vec![50, 51];
+        let s = |pid, binary: &str, app_id: &str| crate::audio::Stream { pids: vec![9, pid], binary: binary.into(), app_id: app_id.into() };
+        assert_eq!(find_stream(&l, &s(51, "brave", "")), [0]);
+        assert_eq!(find_stream(&l, &s(51, "teams-for-linux", "")), [1]);
+        assert_eq!(find_stream(&l, &s(51, "electron", "com.github.IsmaelMartinez.teams_for_linux")), [1]);
+        assert!(find_stream(&l, &s(3, "electron", "")).is_empty());
+        assert!(is_app("run-p12-i13.service") && !is_app("cosmic-osk.scope"));
     }
     #[test]
     fn windows() {

@@ -43,7 +43,12 @@ struct Daemon {
     shell: Option<PathBuf>,
     helpers: Vec<PathBuf>,
     known: HashSet<PathBuf>,
-    sounding: HashSet<u32>,
+    sounding: Vec<audio::Stream>,
+    /// Streams that ended a moment ago: a call can be silent for some seconds.
+    faded: Vec<audio::Stream>,
+    faded_until: Option<Instant>,
+    /// Applications that had a window. Only they can become hidden.
+    seen: HashSet<PathBuf>,
     touching: bool,
     boost_until: Option<Instant>,
     boosted: bool,
@@ -72,6 +77,7 @@ impl Daemon {
         let paths: HashSet<_> = self.groups.iter().flat_map(|g| g.paths.iter().cloned()).collect();
         self.applied.retain(|p, _| paths.contains(p));
         self.starting.retain(|p, _| paths.contains(p));
+        self.seen.retain(|p| paths.contains(p));
     }
 
     fn classify(&mut self, windows: &[wl::Window]) {
@@ -79,24 +85,39 @@ impl Daemon {
         let mut claimed: HashSet<usize> = HashSet::new();
         for w in windows {
             let class = if w.activated { Class::Top } else if w.visible(windows) { Class::Perceptible } else { Class::Hidden };
-            for i in apps::find(&self.groups, &w.app_id) {
+            let found = apps::find(&self.groups, &w.app_id);
+            if self.verbose && found.is_empty() {
+                println!("no group for the window {}", w.app_id)
+            }
+            for i in found {
                 claimed.insert(i);
                 wanted.extend(self.groups[i].paths.iter().map(|p| (p.clone(), class)));
             }
+        }
+        let mut sound: HashSet<usize> = HashSet::new();
+        for s in self.sounding.iter().chain(&self.faded) {
+            let found = apps::find_stream(&self.groups, s);
+            if self.verbose {
+                println!("sound {s:?} {:?}", found.iter().flat_map(|i| self.groups[*i].paths.first()).collect::<Vec<_>>())
+            }
+            // Sound from an unknown program: nobody is slowed down until it ends.
+            if found.is_empty() { sound.extend(0..self.groups.len()) } else { sound.extend(found) }
         }
         for (i, g) in self.groups.iter().enumerate() {
             for p in &g.paths {
                 if claimed.contains(&i) {
                     self.starting.remove(p);
+                    self.seen.insert(p.clone());
                 } else if g.paths.iter().any(|q| self.starting.contains_key(q)) {
                     wanted.push((p.clone(), Class::Top));
                 } else if self.applied.contains_key(p) {
-                    // Had a window before, for example a messenger that lives in the tray now.
-                    wanted.push((p.clone(), Class::Hidden));
+                    // Had a window before, for example a messenger that lives in the tray now. A program whose window was
+                    // never found stays normal, because it could be the one in front.
+                    wanted.push((p.clone(), if self.seen.contains(p) { Class::Hidden } else { Class::Perceptible }));
                 }
             }
-            if g.pids.iter().any(|p| self.sounding.contains(p)) {
-                wanted.extend(g.paths.iter().map(|p| (p.clone(), Class::Perceptible)));
+            if sound.contains(&i) {
+                wanted.extend(g.paths.iter().filter(|p| self.seen.contains(*p)).map(|p| (p.clone(), Class::Perceptible)));
             }
         }
         // One application can have several windows: the most important one counts.
@@ -147,16 +168,21 @@ impl Daemon {
         for p in top.chain(&self.helpers) {
             cg::write(p, "cpu.uclamp.min", if on { self.cfg.boost_top } else { 0 })
         }
+        if self.cfg.boost_gpu_mhz > 0 {
+            cg::gpu_floor(on.then_some(self.cfg.boost_gpu_mhz))
+        }
         self.qos = if on && self.cfg.boost_wake_latency > 0 { sys::latency_request(self.cfg.boost_wake_latency) } else { None };
     }
 
     /// Finds applications that have just been started and gives them priority before their window is there.
     fn find_started(&mut self) {
         let now: HashSet<PathBuf> = apps::leaves(self.cfg.uid).into_iter().collect();
-        for leaf in now.difference(&self.known) {
+        let is_new = |p: &&PathBuf| !self.known.contains(*p) && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("app-") || n.to_string_lossy().starts_with("run-"));
+        let fresh: Vec<PathBuf> = now.iter().filter(is_new).cloned().collect();
+        for leaf in &fresh {
             self.starting.insert(leaf.clone(), Instant::now() + Duration::from_secs(20));
         }
-        let new: Vec<PathBuf> = now.difference(&self.known).flat_map(|l| apps::with_slice(l)).collect();
+        let new: Vec<PathBuf> = fresh.iter().flat_map(|l| apps::with_slice(l)).collect();
         self.known = now;
         if new.is_empty() {
             return;
@@ -189,22 +215,37 @@ impl Daemon {
                 next.push(t)
             }
         }
+        if let Some(t) = self.faded_until {
+            if t <= now {
+                self.faded_until = None;
+                self.faded.clear();
+                self.stale = true;
+            } else {
+                next.push(t)
+            }
+        }
         let n = self.starting.len();
         self.starting.retain(|_, t| *t > now);
         self.stale |= n != self.starting.len();
         next.extend(self.starting.values());
-        if self.cfg.reclaim_after > 0 || !self.cfg.freeze.is_empty() {
+        // Not while the finger is on the screen; the end of the boost comes back here.
+        if !self.boosted && (self.cfg.reclaim_after > 0 || !self.cfg.freeze.is_empty()) {
+            let low = self.cfg.reclaim_after > 0 && sys::mem_available_mb() < self.cfg.reclaim_below;
             let after = Duration::from_secs(self.cfg.reclaim_after.max(10));
             for (p, a) in self.applied.iter_mut().filter(|(_, a)| a.class == Class::Hidden && !a.reclaimed) {
                 if a.since + after > now {
                     next.push(a.since + after);
                     continue;
                 }
-                a.reclaimed = true;
                 if self.cfg.freeze.iter().any(|f| p.to_string_lossy().contains(f.as_str())) {
                     cg::write(p, "cgroup.freeze", 1)
                 }
-                if self.cfg.reclaim_after > 0 && sys::mem_available_mb() < self.cfg.reclaim_below {
+                // With enough free memory this is asked again at the next event.
+                if low && p.extension().is_some_and(|e| e != "slice") {
+                    a.reclaimed = true;
+                    if self.verbose {
+                        println!("reclaim {}", p.display())
+                    }
                     cg::reclaim(p, self.cfg.reclaim_percent)
                 }
             }
@@ -231,7 +272,7 @@ fn main() {
     let ino = sys::Inotify::new();
     let runtime = PathBuf::from(format!("/run/user/{}", cfg.uid));
     let mut d = Daemon {
-        cfg, groups: vec![], applied: HashMap::new(), shell: None, helpers: vec![], known: HashSet::new(), sounding: HashSet::new(), touching: false, boost_until: None,
+        cfg, groups: vec![], applied: HashMap::new(), shell: None, helpers: vec![], known: HashSet::new(), sounding: vec![], faded: vec![], faded_until: None, seen: HashSet::new(), touching: false, boost_until: None,
         boosted: false, starting: HashMap::new(), stale: true, qos: None, verbose: arg == "-v",
     };
     cg::enable_cpu(d.cfg.uid);
@@ -281,7 +322,7 @@ fn main() {
         }
         if ready[1] {
             for name in ino.read() {
-                if name.starts_with("app-") {
+                if name.starts_with("app-") || name.starts_with("run-") {
                     d.stale = true;
                     // Watch a new slice before looking into it, so that nothing slips through in between.
                     apps::slices(d.cfg.uid).iter().for_each(|s| ino.watch(s));
@@ -297,6 +338,11 @@ fn main() {
         if ready[2] {
             sys::drain(audio_fd.as_raw_fd());
             while let Ok(p) = audio_rx.try_recv() {
+                let gone: Vec<_> = d.sounding.iter().filter(|s| !p.contains(s)).cloned().collect();
+                if !gone.is_empty() {
+                    d.faded.extend(gone);
+                    d.faded_until = Some(Instant::now() + Duration::from_secs(15));
+                }
                 d.sounding = p
             }
             d.stale = true;

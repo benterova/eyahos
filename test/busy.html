@@ -1,0 +1,5 @@
+<!doctype html><title>fgbusy</title><body style="background:#223"><canvas id=c width=900 height=500></canvas><script>
+// Like a messenger in the background: a busy worker that keeps using its memory, and a picture that moves.
+const duty=+(location.hash.slice(1)||80);
+new Worker(URL.createObjectURL(new Blob([`const m=new Float64Array(16<<20);let i=0;for(let k=0;k<m.length;k++)m[k]=Math.random();setInterval(()=>{const e=performance.now()+${duty};while(performance.now()<e){for(let k=0;k<2000;k++){i=(i+513)%m.length;m[i]=m[i]*1.0001+1}}},100)`])));
+const x=c.getContext('2d');let t=0;(function f(){t++;for(let i=0;i<60;i++){x.fillStyle=`hsl(${t+i*6},70%,50%)`;x.fillRect((t*3+i*40)%900,(i*37)%500,38,30)}requestAnimationFrame(f)})()</script>

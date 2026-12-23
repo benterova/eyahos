@@ -15,6 +15,8 @@ pub struct Config {
     pub boost_start_ms: u64,
     /// While boosted, cores only enter sleep states that they leave within this many microseconds. 0 turns it off.
     pub boost_wake_latency: i32,
+    /// Lowest clock of the graphics processor in MHz while boosted. 0 leaves it alone.
+    pub boost_gpu_mhz: u64,
     /// Memory in MB that is swapped out only when nothing else is left.
     pub shell_memory_low: u64,
     pub top_memory_low: u64,
@@ -30,7 +32,7 @@ impl Config {
     pub fn load() -> Self {
         let mut c = Config {
             uid: 1000, shell_weight: 1000, top_weight: 800, hidden_weight: 10, hidden_clamp: 40, base_shell: 0, boost_shell: 30, boost_top: 60,
-            boost_touch_ms: 800, boost_start_ms: 3000, boost_wake_latency: 100, shell_memory_low: 200, top_memory_low: 800,
+            boost_touch_ms: 800, boost_start_ms: 3000, boost_wake_latency: 100, boost_gpu_mhz: 0, shell_memory_low: 200, top_memory_low: 800,
             reclaim_after: 0, reclaim_percent: 50, reclaim_below: 900, freeze: vec![],
         };
         let text = std::fs::read_to_string(std::env::var("FOREGROUND_CONF").as_deref().unwrap_or("/etc/foreground.conf")).unwrap_or_default();
@@ -60,6 +62,7 @@ impl Config {
                 "boost_touch_ms" => c.boost_touch_ms = n,
                 "boost_start_ms" => c.boost_start_ms = n,
                 "boost_wake_latency" => c.boost_wake_latency = n as i32,
+                "boost_gpu_mhz" => c.boost_gpu_mhz = n,
                 "shell_memory_low" => c.shell_memory_low = n,
                 "top_memory_low" => c.top_memory_low = n,
                 "reclaim_after" => c.reclaim_after = n,

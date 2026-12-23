@@ -11,6 +11,16 @@ pub fn write(dir: &Path, file: &str, value: impl ToString) {
     let _ = std::fs::write(f, v);
 }
 
+const GPU: &str = "/sys/class/devfreq/5900000.gpu";
+
+/// Lowest clock of the graphics processor. Nothing asks for the slowest clock there is, which is the kernel's default.
+pub fn gpu_floor(mhz: Option<u64>) {
+    let slowest = || std::fs::read_to_string(format!("{GPU}/available_frequencies")).ok()?.split_whitespace().filter_map(|f| f.parse::<u64>().ok()).min();
+    if let Some(hz) = mhz.map(|m| m * 1_000_000).or_else(slowest) {
+        write(Path::new(GPU), "min_freq", hz)
+    }
+}
+
 /// The groups above the applications. A clamp or a memory protection only counts up to the value of every group above.
 fn parents(uid: u32) -> Vec<PathBuf> {
     let app = apps::app_slice(uid);
@@ -68,6 +78,7 @@ pub fn reclaim(dir: &Path, percent: u64) {
 
 /// Back to the kernel's defaults everywhere. Also runs after a crash, from the service file.
 pub fn reset(uid: u32) {
+    gpu_floor(None);
     let app = apps::app_slice(uid);
     let sessions = app.ancestors().nth(2).map(apps::children).unwrap_or_default();
     let leaves = apps::children(&app).into_iter().chain(apps::leaves(uid)).chain(sessions.into_iter().filter(|p| p.extension().is_some_and(|e| e == "scope")));

@@ -12,7 +12,7 @@ nobuild(){ systemctl stop fgbuild 2>/dev/null; rm -f /tmp/fgb.*; sleep .5; }
 # A real finger raises the touchscreen's interrupt count, test touches do not: then everything stops at once.
 finger(){ awk '/chipone/{print $2}' /proc/interrupts; }
 screenlock(){ exec 8>/run/screen.lock; flock -w ${WAIT:-80} 8 || { echo "screen in use"; exit 3; }; . /tmp/ue.sh; W0=$(finger)
- ( exec 8>&-; while sleep .5; do [ $(( $(finger) - W0 )) -gt 2 ] && { rm -f /tmp/fgbench.front; pkill -x fgbench; systemctl stop fgbuild fgdtest; echo "STOPPED: a finger touched the screen"; kill -TERM $$; break; }; done ) & WATCH=$!; }
-cleanup(){ [ -n "$WATCH" ] && kill $WATCH 2>/dev/null; pkill -x fgbench; systemctl stop fgbuild fgdtest 2>/dev/null; type restore_ >/dev/null 2>&1 && restore_; }
+ ( exec 8>&-; while sleep .5; do [ $(( $(finger) - W0 )) -gt 2 ] && { rm -f /tmp/fgbench.front; pkill -x fgbench; pkill -f 'user-data-dir=/var/tmp/fg'; systemctl stop fgbuild fgdtest; echo "STOPPED: a finger touched the screen"; kill -TERM $$; break; }; done ) & WATCH=$!; }
+cleanup(){ [ -n "$WATCH" ] && kill $WATCH 2>/dev/null; pkill -x fgbench; pkill -f 'user-data-dir=/var/tmp/fg'; systemctl stop fgbuild fgdtest 2>/dev/null; sleep 1; rm -rf /var/tmp/fgb[0-9]* /var/tmp/fgprofile*; type restore_ >/dev/null 2>&1 && restore_; }
 screenfree(){ cleanup; WATCH=; flock -u 8; exec 8>&-; sleep ${GAP:-11}; }
 trap cleanup EXIT; trap 'exit 4' TERM INT HUP PIPE
