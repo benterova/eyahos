@@ -5,6 +5,7 @@ dark-mode = Dark mode
 do-not-disturb = Do not disturb
 night-light = Night light
 airplane-mode = Airplane mode
+desktop-mode = Desktop mode
 keyboard = Keyboard
 screenshot = Screenshot
 tailscale = Tailscale

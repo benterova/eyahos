@@ -73,12 +73,13 @@ pub enum Tile {
     NightLight,
     AirplaneMode,
     Tailscale,
+    DesktopMode,
     Keyboard,
     Screenshot,
 }
 
 impl Tile {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Wifi,
         Self::Bluetooth,
         Self::RotationLock,
@@ -87,6 +88,7 @@ impl Tile {
         Self::NightLight,
         Self::AirplaneMode,
         Self::Tailscale,
+        Self::DesktopMode,
         Self::Keyboard,
         Self::Screenshot,
     ];
@@ -99,7 +101,7 @@ impl Tile {
             Self::RotationLock | Self::NightLight => "displays",
             Self::DarkMode => "appearance",
             // Notifications have no page of their own.
-            Self::DoNotDisturb => "desktop",
+            Self::DoNotDisturb | Self::DesktopMode => "desktop",
             Self::Keyboard => "accessibility-osk",
             // Tailscale has an app of its own.
             Self::Tailscale | Self::Screenshot => return None,
@@ -232,6 +234,7 @@ pub struct Shade {
     do_not_disturb: Switch,
     night_light: Switch,
     keyboard: Switch,
+    desktop_mode: Switch,
     has_night_light: bool,
     has_keyboard: bool,
     has_screenshot: bool,
@@ -313,6 +316,7 @@ impl Shade {
         self.do_not_disturb.load(false);
         self.night_light.load(false);
         self.keyboard.load(false);
+        self.desktop_mode.load(false);
         self.clock_24h =
             Config::new(TIME_CONFIG, 1).is_ok_and(|c| c.get("military_time").unwrap_or(false));
 
@@ -370,6 +374,8 @@ impl Shade {
                     detail: None,
                 },
             },
+            // cosmic-settings-daemon passes the mode on to the rest of the desktop.
+            Tile::DesktopMode => self.desktop_mode.state(true),
             Tile::Keyboard => self.keyboard.state(self.has_keyboard),
             Tile::Tailscale if !self.has_tailscale => TileState::Missing,
             Tile::Tailscale => match &self.tailscale {
@@ -443,6 +449,7 @@ impl Shade {
             Tile::DarkMode => self.dark_mode.toggle(),
             Tile::DoNotDisturb => self.do_not_disturb.toggle(),
             Tile::NightLight => self.night_light.toggle(),
+            Tile::DesktopMode => self.desktop_mode.toggle(),
             Tile::Keyboard => {
                 self.keyboard.toggle();
                 if self.keyboard.on {
@@ -545,6 +552,7 @@ impl cosmic::Application for Shade {
                 "do_not_disturb",
             ),
             night_light: Switch::new(Config::new(NIGHT_LIGHT_CONFIG, 1), "enabled"),
+            desktop_mode: Switch::new(Config::new(TABLET_CONFIG, 1), "desktop_mode"),
             keyboard: Switch::new(cosmic_osk_config::Config::handler(), "always_shown"),
             has_night_light: has_gamma_control(),
             has_keyboard: in_path("cosmic-osk"),

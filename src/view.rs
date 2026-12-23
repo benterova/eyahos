@@ -174,6 +174,7 @@ fn tile_face(tile: Tile, on: bool) -> (&'static str, String) {
             "io.github.cosmic_ext.TabletTailscale-off-symbolic",
             fl!("tailscale"),
         ),
+        Tile::DesktopMode => ("video-display-symbolic", fl!("desktop-mode")),
         Tile::Keyboard => ("input-keyboard-symbolic", fl!("keyboard")),
         Tile::Screenshot => ("accessories-screenshot-symbolic", fl!("screenshot")),
     }
