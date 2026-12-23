@@ -222,6 +222,18 @@ fn is_web_id(id: &str) -> bool {
     web_key(id).is_some()
 }
 
+const WEB_BROWSERS: [&str; 5] = ["brave", "chrome", "chromium", "msedge", "vivaldi"];
+
+/// The browser that a web application belongs to, by its id.
+pub fn web_browser(id: &str) -> Option<&'static str> {
+    let lower = id.to_ascii_lowercase();
+    web_key(id)?;
+    // `brave-abcd-Default`, also at the end of a longer id.
+    WEB_BROWSERS
+        .into_iter()
+        .find(|browser| lower.contains(&format!("{browser}-")))
+}
+
 /// The part of the id of a web application that is its own.
 fn web_key(id: &str) -> Option<&str> {
     // Ids are ASCII. Others are no web applications.
@@ -234,9 +246,9 @@ fn web_key(id: &str) -> Option<&str> {
     }
     let start = lower.rfind('.').map_or(0, |dot| dot + 1);
     // Addresses in ids have dots, too.
-    let start = ["brave-", "chrome-", "chromium-", "msedge-", "vivaldi-"]
+    let start = WEB_BROWSERS
         .iter()
-        .filter_map(|browser| Some(lower.find(browser)? + browser.len()))
+        .filter_map(|browser| Some(lower.find(&format!("{browser}-"))? + browser.len() + 1))
         .min()
         .unwrap_or(start);
     let end = lower

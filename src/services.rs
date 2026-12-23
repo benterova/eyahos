@@ -4,6 +4,7 @@
 
 use crate::apps::App;
 use crate::config::APP_ID;
+use crate::player::process_names;
 use calloop::channel;
 use futures_util::StreamExt;
 use std::collections::HashMap;
@@ -38,12 +39,16 @@ impl Command {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Media {
     /// Bus name of the player.
-    player: String,
+    pub player: String,
     /// What the player calls itself: the id of its desktop file, and its name.
     pub names: [String; 2],
+    /// Names of its process.
+    pub process: Vec<String>,
+    /// It can show its window itself.
+    pub can_raise: bool,
     pub title: String,
     pub artist: String,
     pub art: Option<PathBuf>,
@@ -52,8 +57,29 @@ pub struct Media {
     pub can_previous: bool,
 }
 
+impl Media {
+    /// What may name the application, the surest first.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        let [entry, name] = &self.names;
+        // A sandbox knows best which application it is. Inside of it, players may use other names.
+        let (sandbox, process) = match self.process.split_first() {
+            Some((first, rest)) if first.contains('.') => (Some(first), rest),
+            _ => (None, &self.process[..]),
+        };
+        sandbox
+            .into_iter()
+            .chain([entry])
+            .chain(process)
+            .chain([name])
+            .map(String::as_str)
+            .filter(|name| !name.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaCommand {
+    /// Show the window of the player.
+    Raise,
     PlayPause,
     Next,
     Previous,
@@ -273,6 +299,7 @@ async fn requests(
 
 const PLAYER_PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PLAYER_PATH: &str = "/org/mpris/MediaPlayer2";
+const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 
 /// Follows the media players on the bus and reports the one that matters.
@@ -296,7 +323,7 @@ async fn media(
     for name in dbus.list_names().await? {
         if name.starts_with(PLAYER_PREFIX)
             && let Ok(owner) = dbus.get_name_owner(name.as_ref()).await
-            && let Some(player) = read_player(session, name.as_str()).await
+            && let Some(player) = read_player(session, name.as_str(), None).await
         {
             players.push((owner.to_string(), player));
         }
@@ -325,7 +352,7 @@ async fn media(
                 }
                 players.retain(|(_, player)| player.player != name);
                 if let Some(owner) = args.new_owner().as_ref()
-                    && let Some(player) = read_player(session, name).await
+                    && let Some(player) = read_player(session, name, None).await
                 {
                     players.push((owner.to_string(), player));
                 }
@@ -334,7 +361,7 @@ async fn media(
                 let Some(sender) = change.header().sender().map(ToString::to_string) else { continue };
                 let Some(at) = players.iter().position(|(owner, _)| *owner == sender) else { continue };
                 let (owner, old) = players.remove(at);
-                match read_player(session, &old.player).await {
+                match read_player(session, &old.player, Some(&old)).await {
                     Some(player) if player.playing => players.push((owner, player)),
                     Some(player) => players.insert(at, (owner, player)),
                     None => {}
@@ -342,15 +369,16 @@ async fn media(
             }
             Some(command) = commands.recv() => {
                 let Some(player) = &shown else { continue };
-                let method = match command {
-                    MediaCommand::PlayPause => "PlayPause",
-                    MediaCommand::Next => "Next",
-                    MediaCommand::Previous => "Previous",
+                let (interface, method) = match command {
+                    MediaCommand::Raise => (ROOT, "Raise"),
+                    MediaCommand::PlayPause => (PLAYER, "PlayPause"),
+                    MediaCommand::Next => (PLAYER, "Next"),
+                    MediaCommand::Previous => (PLAYER, "Previous"),
                 };
                 // A player that hangs must not hold up the others.
                 let (session, player) = (session.clone(), player.player.clone());
                 tokio::spawn(async move {
-                    let result = session.call_method(Some(player.as_str()), PLAYER_PATH, Some(PLAYER), method, &()).await;
+                    let result = session.call_method(Some(player.as_str()), PLAYER_PATH, Some(interface), method, &()).await;
                     if let Err(err) = result {
                         tracing::warn!("{player}: {err}");
                     }
@@ -361,7 +389,17 @@ async fn media(
     }
 }
 
-async fn read_player(session: &Connection, name: &str) -> Option<Media> {
+/// `old` is what was known of the player before.
+async fn read_player(session: &Connection, name: &str, old: Option<&Media>) -> Option<Media> {
+    let process = match old {
+        Some(old) => old.process.clone(),
+        None => {
+            let name = BusName::try_from(name.to_owned()).ok()?;
+            let bus = DBusProxy::new(session).await.ok()?;
+            let pid = bus.get_connection_unix_process_id(name).await;
+            pid.map(process_names).unwrap_or_default()
+        }
+    };
     let properties = PropertiesProxy::builder(session)
         .destination(BusName::try_from(name.to_owned()).ok()?)
         .path(PLAYER_PATH)
@@ -375,7 +413,7 @@ async fn read_player(session: &Connection, name: &str) -> Option<Media> {
             .await
             .ok()?;
         let root = properties
-            .get_all(InterfaceName::from_static_str("org.mpris.MediaPlayer2").ok()?)
+            .get_all(InterfaceName::from_static_str(ROOT).ok()?)
             .await
             .unwrap_or_default();
         Some((player, root))
@@ -408,6 +446,10 @@ async fn read_player(session: &Connection, name: &str) -> Option<Media> {
     let status = text(&player, "PlaybackStatus");
     Some(Media {
         player: name.to_owned(),
+        process,
+        can_raise: root
+            .get("CanRaise")
+            .is_some_and(|value| value.downcast_ref::<bool>().unwrap_or(false)),
         names: [text(&root, "DesktopEntry"), text(&root, "Identity")],
         title: if status == "Stopped" {
             String::new()

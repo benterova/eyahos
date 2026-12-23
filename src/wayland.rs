@@ -666,7 +666,7 @@ impl App {
         let state = &mut self.ui.state;
         match event {
             Event::Command(command) => state.command(command),
-            Event::Media(media) => state.media = media,
+            Event::Media(media) => state.set_media(media),
             Event::Notices(notices) => state.notices = notices,
             Event::Battery(battery) => state.battery = battery,
             Event::Mounted(path) => state.add_card(CardKind::Storage(path)),

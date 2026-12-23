@@ -110,6 +110,10 @@ impl Tasks {
         self.active.is_some()
     }
 
+    pub const fn active(&self) -> Option<u32> {
+        self.active
+    }
+
     pub fn find(&self, id: u32) -> Option<&Task> {
         self.all.iter().find(|task| task.id == id)
     }

@@ -13,6 +13,7 @@ use crate::config::{self, HomeConfig};
 use crate::fl;
 use crate::icons::Symbol;
 use crate::paint::{Resources, Theme};
+use crate::player;
 use crate::scrub::Strip;
 use crate::services::{Battery, Command, Media, MediaCommand, Notice};
 use crate::tasks::{self, Area, Tasks, Window};
@@ -28,6 +29,8 @@ const SLOP: f32 = 9.0;
 const FINGER: f32 = 26.0;
 /// How far a row is pulled aside until its menu is fully open.
 pub const ROW_SWIPE: f32 = 110.0;
+/// A player shows its window within this time, or it is started.
+const RAISE_LIMIT: Duration = Duration::from_millis(1500);
 const LAUNCH_LIMIT: Duration = Duration::from_secs(8);
 /// Another tap within this time does not start the application again.
 const START_LIMIT: Duration = Duration::from_secs(5);
@@ -286,6 +289,12 @@ pub struct State {
     pub places: HashMap<String, Spring>,
     pub clock_24h: bool,
     pub media: Option<Media>,
+    /// The application that plays, and its window.
+    player: (Option<Arc<App>>, Option<u32>),
+    /// The window in front when it started to play.
+    source: Option<u32>,
+    /// The player was asked to show its window at this time.
+    raised: Option<Instant>,
     pub notices: Vec<Notice>,
     pub battery: Option<Battery>,
     pub cards: Vec<Card>,
@@ -395,6 +404,9 @@ impl State {
             places: HashMap::new(),
             clock_24h: config::clock_24h(),
             media: None,
+            player: (None, None),
+            source: None,
+            raised: None,
             notices: Vec::new(),
             battery: None,
             cards: Vec::new(),
@@ -530,6 +542,46 @@ impl State {
         let named = || self.tasks.all.iter().filter_map(|task| task.app.as_ref());
         self.starting
             .retain(|(id, _)| named().all(|app| app.id != *id));
+        self.find_player();
+    }
+
+    pub fn set_media(&mut self, media: Option<Media>) {
+        let playing = |media: &Option<Media>| media.as_ref().is_some_and(|media| media.playing);
+        if playing(&media) && !playing(&self.media) {
+            self.source = self.tasks.active();
+        }
+        self.media = media;
+        self.find_player();
+    }
+
+    fn find_player(&mut self) {
+        self.player = self.media.as_ref().map_or((None, None), |media| {
+            let (app, window) = player::find(media, &self.all, &self.tasks.all, self.source);
+            (app.cloned(), window)
+        });
+        // The window came after a call to the player, or it was found at last.
+        if let Some(window) = self.player.1
+            && self.raised.take().is_some()
+        {
+            self.effects.push(Effect::Activate(window));
+        }
+    }
+
+    /// Goes to what plays.
+    fn open_player(&mut self) {
+        self.set_focus(Focus::None);
+        // The one used last may have changed, or a title.
+        self.find_player();
+        let can_raise = self.media.as_ref().is_some_and(|media| media.can_raise);
+        match &self.player {
+            (_, Some(window)) => self.effects.push(Effect::Activate(*window)),
+            _ if can_raise => {
+                self.effects.push(Effect::Media(MediaCommand::Raise));
+                self.raised = Some(self.now);
+            }
+            (Some(app), None) => self.open(app.clone()),
+            (None, None) => {}
+        }
     }
 
     // Favourites
@@ -671,7 +723,10 @@ impl State {
 
     pub fn media_of(&self, app: &App) -> Option<&Media> {
         self.media.as_ref().filter(|media| {
-            self.config.show_media && media.names.iter().any(|name| app.is_called(name))
+            let player = self.player.0.as_ref();
+            self.config.show_media
+                && !media.title.is_empty()
+                && player.is_some_and(|player| player.id == app.id)
         })
     }
 
@@ -900,6 +955,13 @@ impl State {
             }
         }
         self.cards.retain(|card| card.until > now);
+        if self.raised.is_some_and(|at| now >= at + RAISE_LIMIT) {
+            // It did not help. Starting it again may.
+            self.raised = None;
+            if let Some(app) = self.player.0.clone() {
+                self.open(app);
+            }
+        }
         moving
     }
 
@@ -921,7 +983,8 @@ impl State {
         });
         let cards = self.cards.iter().map(|card| card.until).min();
         let tasks = self.tasks.next_wake();
-        [press, launching, cards, tasks, self.reset]
+        let raised = self.raised.map(|at| at + RAISE_LIMIT);
+        [press, launching, cards, tasks, raised, self.reset]
             .into_iter()
             .flatten()
             .min()
@@ -1807,16 +1870,7 @@ impl State {
             Some(Target::Alphabet | Target::MenuBody | Target::SheetHeader) => {}
             Some(Target::Media(command)) => self.effects.push(Effect::Media(command)),
             Some(Target::RowMedia) => self.effects.push(Effect::Media(MediaCommand::PlayPause)),
-            Some(Target::OpenPlayer) => {
-                let player = self.media.as_ref().and_then(|media| {
-                    self.all
-                        .iter()
-                        .find(|app| media.names.iter().any(|name| app.is_called(name)))
-                });
-                if let Some(app) = player.cloned() {
-                    self.open(app);
-                }
-            }
+            Some(Target::OpenPlayer) => self.open_player(),
             Some(Target::Notifications) => {
                 self.effects.push(Effect::Run(vec![
                     "cosmic-ext-tablet-shade".into(),

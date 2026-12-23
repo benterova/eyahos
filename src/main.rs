@@ -10,6 +10,7 @@ mod config;
 mod icons;
 mod localize;
 mod paint;
+mod player;
 mod scrub;
 mod services;
 mod surface;
