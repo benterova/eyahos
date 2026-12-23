@@ -5,6 +5,8 @@
 /// What the choice depends on. `active` grows each time a window is activated.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Window {
+    /// Given by the compositor. Stays the same as long as the window is open, also for other programs.
+    pub id: String,
     pub app_id: String,
     pub title: String,
     pub activated: bool,
@@ -176,6 +178,7 @@ mod tests {
 
     fn window(app_id: &str, title: &str, active: u64) -> Window {
         Window {
+            id: String::new(),
             app_id: app_id.into(),
             title: title.into(),
             activated: false,

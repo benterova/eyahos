@@ -152,6 +152,7 @@ impl State {
             window.active = self.activations;
         }
         window.activated = activated;
+        window.id.clone_from(&info.identifier);
         window.app_id.clone_from(&info.app_id);
         window.title.clone_from(&info.title);
         let changed = *window != before;

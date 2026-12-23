@@ -2,6 +2,7 @@
 
 use crate::calls::{Active, Tracker};
 use crate::config::{self, Config};
+use crate::memory::Memory;
 use crate::sound;
 use crate::streams::Stream;
 use crate::toplevels::{Activate, Handle, Shared};
@@ -19,7 +20,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const APPEAR: Duration = Duration::from_millis(240);
 const FRAME: Duration = Duration::from_millis(16);
@@ -88,6 +89,10 @@ impl App {
         windows.iter().find(|(known, _)| known == handle).cloned()
     }
 
+    fn window_id(&self, app: &str) -> Option<String> {
+        self.window(app).map(|(_, window)| window.id)
+    }
+
     /// How much of the pill is visible, from 0 to 1.
     pub fn shown(&self, now: Instant) -> f32 {
         let Some(appeared) = self.appeared else {
@@ -120,14 +125,24 @@ impl App {
                     app
                 }
             };
-            active.push(Active { app, stream });
+            active.push(Active {
+                app,
+                window: None,
+                stream,
+            });
         }
-        let forgotten = self.tracker.left_muted.len();
-        for change in self.tracker.update(active, Instant::now()) {
+        self.match_windows();
+        for active in &mut active {
+            active.window = self.window_id(&active.app);
+        }
+        let open: Vec<String> = self
+            .windows
+            .windows()
+            .iter()
+            .map(|(_, window)| window.id.clone())
+            .collect();
+        for change in self.tracker.update(active, &open, Instant::now()) {
             self.set_mute(change);
-        }
-        if self.tracker.left_muted.len() != forgotten {
-            self.save_muted();
         }
     }
 
@@ -201,18 +216,12 @@ impl App {
         }
     }
 
-    fn save_muted(&self) {
-        let apps: Vec<String> = self.tracker.left_muted.iter().cloned().collect();
-        config::save_muted(&apps);
-    }
-
     /// Brings everything up to date after a change and sets the alarm for the next one.
     fn settle(&mut self) -> Task<Message> {
         let now = Instant::now();
-        let forgotten = self.tracker.left_muted.len();
         self.tracker.advance(&self.config, now);
-        if self.tracker.left_muted.len() != forgotten {
-            self.save_muted();
+        if let Some(muted) = self.tracker.memory.save(now, clock()) {
+            config::save_muted(muted);
         }
         let tracker = &self.tracker;
         self.calls
@@ -304,6 +313,13 @@ impl App {
     }
 }
 
+/// Seconds since 1970.
+fn clock() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
 /// The name from the desktop file. The files are only read when a call begins, and not kept.
 fn app_name(window: Option<&Window>, names: &[String]) -> String {
     let locales = fde::get_languages_from_env();
@@ -353,7 +369,7 @@ impl cosmic::Application for App {
 
         let app = Self {
             core,
-            tracker: Tracker::new(config::load_muted()),
+            tracker: Tracker::new(Memory::load(config::load_muted(), Instant::now(), clock())),
             volume: None,
             config: Config::default(),
             calls: HashMap::new(),
@@ -387,7 +403,6 @@ impl cosmic::Application for App {
             }
             Message::Sound(sound::Event::Streams(streams)) => {
                 self.streams(streams);
-                self.match_windows();
             }
             Message::WindowsChanged => {
                 self.match_windows();
@@ -420,7 +435,9 @@ impl cosmic::Application for App {
             }
             Message::Go(app) => return self.go(&app),
             Message::Mute(app, muted) => {
-                for change in self.tracker.set_muted(&app, muted, Instant::now()) {
+                let window = self.window_id(&app);
+                let now = Instant::now();
+                for change in self.tracker.set_muted(&app, window, muted, now) {
                     self.set_mute(change);
                 }
             }

@@ -4,6 +4,7 @@
 //!
 //! They are read again whenever a call may start, so no file watch is needed.
 
+use crate::memory::Saved;
 use cosmic::cosmic_config::{Config as Store, ConfigGet, ConfigSet};
 use std::time::Duration;
 
@@ -77,18 +78,17 @@ impl Config {
     }
 }
 
-const MUTED_APPS: &str = "muted_apps";
+const MUTED: &str = "muted";
 
-/// Applications whose last call ended while it was muted here. See `calls::Tracker`.
-pub fn load_muted() -> Vec<String> {
+/// Applications that were muted with the pill, for the next start of the applet.
+pub fn load_muted() -> Vec<Saved> {
     Store::new_state(APP_ID, VERSION)
-        .and_then(|state| state.get(MUTED_APPS))
+        .and_then(|state| state.get(MUTED))
         .unwrap_or_default()
 }
 
-pub fn save_muted(apps: &[String]) {
-    let saved =
-        Store::new_state(APP_ID, VERSION).and_then(|state| state.set(MUTED_APPS, apps.to_vec()));
+pub fn save_muted(muted: Vec<Saved>) {
+    let saved = Store::new_state(APP_ID, VERSION).and_then(|state| state.set(MUTED, muted));
     if let Err(err) = saved {
         tracing::warn!("cannot save the muted applications: {err}");
     }

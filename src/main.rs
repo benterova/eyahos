@@ -4,11 +4,13 @@
 //!
 //! A call is an application that records from the microphone, or shares the screen. `sound` follows the streams in
 //! PipeWire, `streams` decides which ones count, `calls` when a call begins and ends, `windows` which window it is.
+//! `memory` keeps the microphone off after a reconnect.
 
 mod app;
 mod calls;
 mod config;
 mod localize;
+mod memory;
 mod pill;
 mod process;
 mod sound;

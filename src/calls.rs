@@ -3,8 +3,8 @@
 //! When a call begins and ends. No clocks and no system calls in here: the time is passed in.
 
 use crate::config::Config;
+use crate::memory::Memory;
 use crate::streams::{Kind, Stream};
-use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 /// The session manager restores the mute state of a new stream shortly after it appears.
@@ -16,6 +16,8 @@ const CONFIRM: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug)]
 pub struct Active {
     pub app: String,
+    /// The window of the call, if it was found.
+    pub window: Option<String>,
     pub stream: Stream,
 }
 
@@ -36,7 +38,8 @@ pub struct Call {
     pub muted: bool,
     streams: Vec<Member>,
     gone: Option<Instant>,
-    /// What was chosen here. New streams of the call follow it.
+    /// What was chosen with the pill. New streams of the call follow it. It is only `false` after a tap: nothing else
+    /// may switch a microphone on.
     wanted: Option<bool>,
     /// Until then `muted` is the choice, not what the streams say.
     unconfirmed: Option<Instant>,
@@ -77,16 +80,14 @@ pub struct SetMute {
 #[derive(Debug, Default)]
 pub struct Tracker {
     calls: Vec<Call>,
-    /// Applications whose call ended while it was muted here. WirePlumber remembers that and would start the next call
-    /// muted, which nobody expects, so that one is unmuted.
-    pub left_muted: BTreeSet<String>,
+    pub memory: Memory,
 }
 
 impl Tracker {
-    pub fn new(left_muted: impl IntoIterator<Item = String>) -> Self {
+    pub fn new(memory: Memory) -> Self {
         Self {
             calls: Vec::new(),
-            left_muted: left_muted.into_iter().collect(),
+            memory,
         }
     }
 
@@ -100,8 +101,8 @@ impl Tracker {
         self.calls.iter()
     }
 
-    /// Takes in all streams that record now.
-    pub fn update(&mut self, active: Vec<Active>, now: Instant) -> Vec<SetMute> {
+    /// Takes in all streams that record now. `open` are the open windows.
+    pub fn update(&mut self, active: Vec<Active>, open: &[String], now: Instant) -> Vec<SetMute> {
         let mut changes = Vec::new();
         let mut before: Vec<Vec<Member>> = self
             .calls
@@ -109,12 +110,17 @@ impl Tracker {
             .map(|call| std::mem::take(&mut call.streams))
             .collect();
 
-        for Active { app, stream } in active {
+        for Active {
+            app,
+            window,
+            stream,
+        } in active
+        {
             let index = match self.calls.iter().position(|call| call.app == app) {
                 Some(index) => index,
                 None => {
-                    // A call that starts muted although it was only muted here is unmuted again.
-                    let wanted = self.left_muted.remove(&app).then_some(false);
+                    // Perhaps the application only reconnects.
+                    let muted = self.memory.begins(&app, window.as_deref(), open, now);
                     self.calls.push(Call {
                         app,
                         since: now,
@@ -124,7 +130,7 @@ impl Tracker {
                         muted: false,
                         streams: Vec::new(),
                         gone: None,
-                        wanted,
+                        wanted: muted.then_some(true),
                         unconfirmed: None,
                     });
                     before.push(Vec::new());
@@ -140,14 +146,18 @@ impl Tracker {
                 && let Some(wanted) = call.wanted
                 && stream.muted != wanted
             {
-                if now.duration_since(since) < SETTLE {
+                let followed = known.is_some_and(|member| member.stream.muted == wanted);
+                // The session manager may still switch a new stream on, but whatever switches it off is right.
+                let settled = !wanted || now.duration_since(since) >= SETTLE;
+                if followed && settled {
+                    // Somebody else changed it, for example the user in the sound settings.
+                    call.wanted = None;
+                    self.memory.forget(&call.app);
+                } else {
                     changes.push(SetMute {
                         stream: stream.id,
                         muted: wanted,
                     });
-                } else if known.is_some_and(|member| member.stream.muted == wanted) {
-                    // Somebody else changed it, for example the sound settings.
-                    call.wanted = None;
                 }
             }
             call.streams.push(Member { stream, since });
@@ -162,7 +172,14 @@ impl Tracker {
             call.refresh();
         }
         // Too short to have been a call.
-        self.calls.retain(|call| call.on || call.gone.is_none());
+        let memory = &mut self.memory;
+        self.calls.retain(|call| {
+            let stays = call.on || call.gone.is_none();
+            if !stays {
+                memory.ended(&call.app, now);
+            }
+            stays
+        });
         changes
     }
 
@@ -175,11 +192,11 @@ impl Tracker {
                 call.refresh();
             }
         }
-        let left_muted = &mut self.left_muted;
+        let memory = &mut self.memory;
         self.calls.retain(|call| {
             let ended = call.gone.is_some_and(|gone| now >= gone + config.end_after);
-            if ended && call.muted && call.wanted == Some(true) {
-                left_muted.insert(call.app.clone());
+            if ended {
+                memory.ended(&call.app, now);
             }
             !ended
         });
@@ -200,11 +217,23 @@ impl Tracker {
             .min()
     }
 
-    pub fn set_muted(&mut self, app: &str, muted: bool, now: Instant) -> Vec<SetMute> {
+    /// The user chose this with the pill.
+    pub fn set_muted(
+        &mut self,
+        app: &str,
+        window: Option<String>,
+        muted: bool,
+        now: Instant,
+    ) -> Vec<SetMute> {
         let Some(call) = self.calls.iter_mut().find(|call| call.app == app) else {
             return Vec::new();
         };
         call.wanted = Some(muted);
+        if muted {
+            self.memory.remember(app, window);
+        } else {
+            self.memory.forget(app);
+        }
         // Shown at once. If PipeWire does not confirm it, the pill must not claim it.
         call.muted = muted;
         call.unconfirmed = Some(now + CONFIRM);
@@ -239,6 +268,7 @@ mod tests {
     fn stream(app: &str, id: u32, kind: Kind, muted: bool) -> Active {
         Active {
             app: app.into(),
+            window: Some(format!("window of {app}")),
             stream: Stream {
                 id,
                 kind,
@@ -256,10 +286,22 @@ mod tests {
         stream(app, id, Kind::Microphone, false)
     }
 
+    fn muted_mic(app: &str, id: u32) -> Active {
+        stream(app, id, Kind::Microphone, true)
+    }
+
+    const fn mute(stream: u32) -> SetMute {
+        SetMute {
+            stream,
+            muted: true,
+        }
+    }
+
     struct Bed {
         tracker: Tracker,
         config: Config,
         start: Instant,
+        open: Vec<String>,
     }
 
     impl Bed {
@@ -268,17 +310,38 @@ mod tests {
                 tracker: Tracker::default(),
                 config: Config::default(),
                 start: Instant::now(),
+                open: vec!["window of a".into(), "window of b".into()],
             }
         }
 
         fn update(&mut self, at: u64, active: Vec<Active>) -> Vec<SetMute> {
-            let changes = self.tracker.update(active, self.start + ms(at));
+            let changes = self.tracker.update(active, &self.open, self.start + ms(at));
             self.tracker.advance(&self.config, self.start + ms(at));
             changes
         }
 
         fn set_muted(&mut self, at: u64, muted: bool) -> Vec<SetMute> {
-            self.tracker.set_muted("a", muted, self.start + ms(at))
+            let window = Some("window of a".into());
+            self.tracker
+                .set_muted("a", window, muted, self.start + ms(at))
+        }
+
+        /// A call of `a` from 0 on, muted with the pill, whose stream goes away after 5 s.
+        fn muted_and_gone() -> Self {
+            let mut bed = Self::new();
+            bed.update(0, vec![mic("a", 1)]);
+            bed.on(2000);
+            bed.set_muted(3000, true);
+            bed.update(3010, vec![muted_mic("a", 1)]);
+            bed.update(5000, vec![]);
+            bed
+        }
+
+        /// What a new applet knows. `1_000_000 s` is the time at the start.
+        fn restart(&mut self, at: u64) {
+            let (now, clock) = (self.start + ms(at), 1_000_000 + at / 1000);
+            let saved = self.tracker.memory.save(now, clock).unwrap();
+            self.tracker = Tracker::new(Memory::load(saved, now, clock));
         }
 
         fn muted(&self) -> bool {
@@ -413,25 +476,161 @@ mod tests {
     }
 
     #[test]
-    fn next_call_does_not_start_muted() {
-        let mut bed = Bed::new();
-        bed.update(0, vec![mic("a", 1)]);
-        bed.on(2000);
-        bed.set_muted(3000, true);
-        bed.update(3010, vec![stream("a", 1, Kind::Microphone, true)]);
-        bed.update(5000, vec![]);
-        assert!(bed.on(9000).is_empty());
-        assert!(bed.tracker.left_muted.contains("a"));
-        // The new stream appears, then the session manager mutes it.
-        assert!(bed.update(20_000, vec![mic("a", 2)]).is_empty());
+    fn reconnect_after_5_s_stays_muted() {
+        let mut bed = Bed::muted_and_gone();
+        assert!(bed.on(9999).is_empty());
+        assert_eq!(bed.update(10_000, vec![mic("a", 2)]), [mute(2)]);
+        assert!(bed.update(10_010, vec![muted_mic("a", 2)]).is_empty());
+        // Whatever switches it on right after that is not the user.
+        assert_eq!(bed.update(10_500, vec![mic("a", 2)]), [mute(2)]);
+        bed.update(10_510, vec![muted_mic("a", 2)]);
+        assert_eq!(bed.on(12_000), ["a"]);
+        assert!(bed.muted());
+        // And once more.
+        bed.update(20_000, vec![]);
+        assert!(bed.on(24_000).is_empty());
+        assert_eq!(bed.update(25_000, vec![mic("a", 3)]), [mute(3)]);
+    }
+
+    #[test]
+    fn reconnect_after_60_s_stays_muted() {
+        // Also if the window was closed.
+        for open in [vec!["window of a".to_owned()], vec!["another".to_owned()]] {
+            let mut bed = Bed::muted_and_gone();
+            bed.on(9000);
+            bed.open = open;
+            assert_eq!(bed.update(65_000, vec![mic("a", 2)]), [mute(2)]);
+            bed.update(65_010, vec![muted_mic("a", 2)]);
+            assert_eq!(bed.on(67_000), ["a"]);
+            assert!(bed.muted());
+        }
+    }
+
+    #[test]
+    fn short_attempts_to_reconnect_do_not_unmute() {
+        let mut bed = Bed::muted_and_gone();
+        bed.on(9000);
+        for (id, at) in [(2, 20_000), (3, 22_000), (4, 24_000)] {
+            assert_eq!(bed.update(at, vec![mic("a", id)]), [mute(id)]);
+            bed.update(at + 1000, vec![]);
+        }
+    }
+
+    #[test]
+    fn mute_lasts_as_long_as_the_window_is_open() {
+        let hour = 3_600_000;
+        let mut bed = Bed::muted_and_gone();
+        bed.on(9000);
+        assert_eq!(bed.update(hour, vec![mic("a", 2)]), [mute(2)]);
+
+        let mut bed = Bed::muted_and_gone();
+        bed.on(9000);
+        bed.open = vec!["another".into()];
+        assert!(bed.update(hour, vec![mic("a", 2)]).is_empty());
+    }
+
+    #[test]
+    fn only_a_tap_unmutes() {
+        // The session manager remembers the mute even longer. It is shown, and left alone.
+        let mut bed = Bed::muted_and_gone();
+        bed.on(9000);
+        bed.open = vec!["another".into()];
+        assert!(bed.update(3_600_000, vec![muted_mic("a", 2)]).is_empty());
+        assert_eq!(bed.on(3_602_000), ["a"]);
+        assert!(bed.muted());
+
+        let unmute = |stream| SetMute {
+            stream,
+            muted: false,
+        };
+        assert_eq!(bed.set_muted(3_603_000, false), [unmute(2)]);
+        bed.update(3_603_010, vec![mic("a", 2)]);
+        bed.update(3_604_000, vec![]);
+        bed.on(3_608_000);
+        assert!(bed.update(3_609_000, vec![mic("a", 3)]).is_empty());
+        // Somebody mutes a new stream: that is right, too.
+        assert!(bed.update(3_609_100, vec![muted_mic("a", 3)]).is_empty());
+    }
+
+    #[test]
+    fn tap_while_there_is_no_stream_counts() {
+        let mut bed = Bed::muted_and_gone();
+        assert!(bed.set_muted(6000, false).is_empty());
         assert_eq!(
-            bed.update(20_100, vec![stream("a", 2, Kind::Microphone, true)]),
+            bed.update(7000, vec![muted_mic("a", 2)]),
             [SetMute {
                 stream: 2,
                 muted: false
             }]
         );
-        assert!(bed.tracker.left_muted.is_empty());
+    }
+
+    #[test]
+    fn restart_of_the_applet_while_muted() {
+        // During the call.
+        let mut bed = Bed::new();
+        bed.update(0, vec![mic("a", 1)]);
+        bed.on(2000);
+        bed.set_muted(3000, true);
+        bed.restart(4000);
+        assert!(bed.update(5000, vec![muted_mic("a", 1)]).is_empty());
+        assert_eq!(bed.on(7000), ["a"]);
+        assert!(bed.muted());
+        bed.update(20_000, vec![]);
+        bed.on(24_000);
+        assert_eq!(bed.update(80_000, vec![mic("a", 2)]), [mute(2)]);
+
+        // While the application reconnects. The list of windows comes a little later.
+        let mut bed = Bed::muted_and_gone();
+        bed.on(9000);
+        bed.restart(3_600_000);
+        bed.open.clear();
+        assert_eq!(bed.update(3_600_100, vec![mic("a", 2)]), [mute(2)]);
+
+        // Not a new period for a mute that was over.
+        let mut bed = Bed::muted_and_gone();
+        bed.on(9000);
+        bed.restart(3_600_000);
+        bed.open = vec!["another".into()];
+        assert!(bed.update(3_601_000, vec![mic("a", 2)]).is_empty());
+    }
+
+    #[test]
+    fn another_application_is_not_muted() {
+        let mut bed = Bed::muted_and_gone();
+        assert!(bed.update(6000, vec![mic("b", 2)]).is_empty());
+        bed.on(9000);
+        bed.restart(10_000);
+        assert!(bed.update(11_000, vec![mic("b", 2)]).is_empty());
+        assert_eq!(bed.on(13_000), ["b"]);
+        assert!(!bed.muted());
+        // The mute of the first one still holds.
+        assert_eq!(
+            bed.update(14_000, vec![mic("b", 2), mic("a", 3)]),
+            [mute(3)]
+        );
+    }
+
+    #[test]
+    fn same_window_is_the_same_call() {
+        let mut bed = Bed::muted_and_gone();
+        bed.on(9000);
+        let mut other = mic("helper", 2);
+        other.window = Some("window of a".into());
+        assert_eq!(bed.update(20_000, vec![other]), [mute(2)]);
+    }
+
+    #[test]
+    fn unmuted_elsewhere_is_not_remembered() {
+        let mut bed = Bed::new();
+        bed.update(0, vec![mic("a", 1)]);
+        bed.on(2000);
+        bed.set_muted(3000, true);
+        bed.update(3010, vec![muted_mic("a", 1)]);
+        bed.update(9000, vec![mic("a", 1)]);
+        bed.update(10_000, vec![]);
+        bed.on(14_000);
+        assert!(bed.update(20_000, vec![mic("a", 2)]).is_empty());
     }
 
     #[test]
