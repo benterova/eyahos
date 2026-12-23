@@ -1,0 +1,6 @@
+# Local builds take the tablet edition of the toolkit from the clone beside this folder.
+[source.libcosmic]
+git = "https://github.com/pop-os/libcosmic.git"
+replace-with = "libcosmic-local"
+[source.libcosmic-local]
+git = "../cosmic/src/tablet-tailscale-tools/libcosmic"

@@ -1,0 +1,12 @@
+cosmic-ext-tablet-tailscale is licensed under the GPL, version 3 (see LICENSE).
+
+"Tailscale" and "WireGuard" are trademarks of their owners. This program is not made or endorsed by Tailscale Inc. Its icons were
+drawn for it and contain no artwork of Tailscale.
+
+These projects were read as references before it was written. No code of them is included:
+  https://github.com/thcnovaes/cosmic-applet-tailscale           4a36a4cb46da7c2bc9a2f1f31f9a79dd0be8029d  MIT
+  https://github.com/reality2-roycdavies/cosmic-tailscale        c3e2deaa624f1c478516f4e291d69e062ab03cdc  MIT
+  https://github.com/Chispes/cosmic-tailscale                    38c5bd212042e5a4ce6be843057b581bf04d88d1  MIT
+The use of the LocalAPI follows the source of tailscale (https://github.com/tailscale/tailscale, v1.106.6, BSD-3-Clause).
+
+The binary contains libcosmic (MPL-2.0) and iced (MIT), and the crates that Cargo.lock lists, under their own licences.

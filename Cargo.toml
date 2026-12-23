@@ -1,0 +1,36 @@
+[package]
+name = "cosmic-ext-tablet-tailscale"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "GPL-3.0-only"
+description = "Manage a Tailscale connection on COSMIC tablets"
+
+[features]
+default = ["wgpu"]
+wgpu = ["libcosmic/wgpu"]
+
+[dependencies]
+dirs = "7.0.0"
+futures = "0.3"
+i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
+i18n-embed-fl = "0.10"
+jiff = "1.0"
+percent-encoding = "2.3"
+rust-embed = "8"
+rustix = { version = "1.1", features = ["fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic.git"
+default-features = false
+features = ["dbus-config", "multi-window", "qr_code", "single-instance", "tokio", "wayland", "winit", "xdg-portal"]
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+lto = "thin"
