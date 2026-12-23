@@ -42,6 +42,8 @@ pub struct HomeConfig {
     pub show_notifications: bool,
     /// Show what is playing.
     pub show_media: bool,
+    /// Show the open windows as a row of cards in landscape.
+    pub show_windows: bool,
 }
 
 impl Default for HomeConfig {
@@ -53,6 +55,7 @@ impl Default for HomeConfig {
             left_handed: false,
             show_notifications: true,
             show_media: true,
+            show_windows: false,
         }
     }
 }

@@ -198,7 +198,7 @@ symbols! {
     Hand = "hand",
     Hide = "hide",
     Minus = "minus",
-    Move = "move",
+    NewWindow = "new-window",
     Next = "next",
     Note = "note",
     Open = "open",
@@ -212,6 +212,7 @@ symbols! {
     Storage = "storage",
     Unpin = "unpin",
     Wallpaper = "wallpaper",
+    Windows = "windows",
 }
 
 pub fn symbol(symbol: Symbol, size: u32) -> Mask {

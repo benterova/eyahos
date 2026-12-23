@@ -58,12 +58,63 @@ pub struct Fonts {
 
 const ELLIPSIS: char = '…';
 
+/// Used in this order if the interface font is not installed.
+const SUBSTITUTES: [&str; 10] = [
+    "Open Sans",
+    "Noto Sans",
+    "Inter",
+    "Fira Sans",
+    "Roboto",
+    "Cantarell",
+    "Ubuntu",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "FreeSans",
+];
+
+/// The family itself if there is such a font, otherwise one similar family for all text. Without this every letter would
+/// come from whatever font has it, digits even from an emoji font.
+fn installed(system: &FontSystem, family: String) -> String {
+    let exists = |family: &str| {
+        system.db().faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(family))
+        })
+    };
+    if exists(&family) {
+        return family;
+    }
+    let substitute = SUBSTITUTES
+        .into_iter()
+        .find(|substitute| exists(substitute))
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            let unfit = ["emoji", "symbol", "icon", "math", "serif", "awesome"];
+            system
+                .db()
+                .faces()
+                .filter(|face| !face.monospaced)
+                .filter_map(|face| face.families.first())
+                .map(|(name, _)| name)
+                .find(|name| {
+                    let name = name.to_lowercase();
+                    name.contains("sans") && !unfit.iter().any(|word| name.contains(word))
+                })
+                .cloned()
+        })
+        .unwrap_or_else(|| family.clone());
+    tracing::warn!("the font {family} is not installed, using {substitute}");
+    substitute
+}
+
 impl Fonts {
     pub fn new(family: String) -> Self {
+        let system = FontSystem::new();
         Self {
-            system: FontSystem::new(),
+            family: installed(&system, family),
+            system,
             swash: SwashCache::new(),
-            family,
             glyphs: HashMap::new(),
             runs: HashMap::new(),
             capitals: HashMap::new(),
@@ -72,6 +123,7 @@ impl Fonts {
     }
 
     pub fn set_family(&mut self, family: String) {
+        let family = installed(&self.system, family);
         if family != self.family {
             self.family = family;
             self.runs.clear();

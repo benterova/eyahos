@@ -5,6 +5,7 @@
 mod anim;
 mod apps;
 mod canvas;
+mod capture;
 mod config;
 mod icons;
 mod localize;
@@ -12,6 +13,7 @@ mod paint;
 mod scrub;
 mod services;
 mod surface;
+mod tasks;
 mod text;
 mod ui;
 mod view;

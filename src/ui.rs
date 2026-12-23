@@ -15,6 +15,7 @@ use crate::icons::Symbol;
 use crate::paint::{Resources, Theme};
 use crate::scrub::Strip;
 use crate::services::{Battery, Command, Media, MediaCommand, Notice};
+use crate::tasks::{self, Area, Tasks, Window};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,14 +24,22 @@ use std::time::{Duration, Instant};
 const LONG_PRESS: Duration = Duration::from_millis(420);
 /// Movement below this still counts as holding still.
 const SLOP: f32 = 9.0;
+/// Space around the middle of a finger that it covers.
+const FINGER: f32 = 26.0;
 /// How far a row is pulled aside until its menu is fully open.
 pub const ROW_SWIPE: f32 = 110.0;
 const LAUNCH_LIMIT: Duration = Duration::from_secs(8);
+/// Another tap within this time does not start the application again.
+const START_LIMIT: Duration = Duration::from_secs(5);
 /// Time in which the line below a starting application grows.
 const LAUNCH_LINE: f32 = 5.0;
 /// Cards about files and new applications leave after this time.
 const CARD_LIFE: Duration = Duration::from_secs(15 * 60);
+/// Height of a row in the list of all applications, and of a favourite.
 pub const ROW: f32 = 62.0;
+pub const FAVORITE: f32 = 68.0;
+/// The clock and the favourites have their centre this far above that of the screen.
+pub const RAISED: f32 = 18.0;
 pub const CELL: f32 = 64.0;
 pub const GRID_TOP: f32 = 104.0;
 const SECTION_GAP: f32 = 14.0;
@@ -59,6 +68,8 @@ pub enum Target {
     Card(usize),
     CardButton(usize),
     CloseCard(usize),
+    /// An open window.
+    Task(u32),
     Notifications,
     MenuItem(usize),
     /// The menu, but none of its entries.
@@ -99,7 +110,8 @@ pub enum MenuAction {
     Launch(String),
     Pin,
     Unpin,
-    Move,
+    NewWindow,
+    CloseWindows,
     Rename,
     Hide,
     Show,
@@ -109,6 +121,7 @@ pub enum MenuAction {
     LeftHanded,
     ShowNotifications,
     ShowMedia,
+    ShowWindows,
     ApplyName,
     Nothing,
 }
@@ -177,7 +190,7 @@ impl Launching {
 impl Press {
     /// Whether the thing below the finger looks pressed: until the finger does something else than a tap.
     pub fn shows(&self) -> bool {
-        self.mode == Mode::Pending
+        matches!(self.mode, Mode::Pending | Mode::Menu)
     }
 }
 
@@ -198,9 +211,17 @@ enum Mode {
         from: f32,
     },
     Row,
+    /// Holding opened a menu, and the finger may slide onto one of its entries.
+    Menu,
     Reorder {
         grab: f32,
     },
+    /// Scrolls the row of open windows.
+    Tasks {
+        from: f32,
+    },
+    /// Pulls an open window up to close it.
+    Task(u32),
     /// Nothing more happens until the finger is lifted.
     Over,
 }
@@ -225,6 +246,9 @@ pub enum Effect {
     },
     Run(Vec<String>),
     Media(MediaCommand),
+    /// Return to an open window.
+    Activate(u32),
+    Close(u32),
     /// Text input starts (true) or ends.
     TextInput(bool),
 }
@@ -248,6 +272,8 @@ pub struct State {
     pub sheet_size: (f32, f32),
     /// The time of the event or frame that is being handled.
     pub now: Instant,
+    /// When the finger was where it is said to be. Several positions may arrive at once.
+    pub touched: Instant,
     stepped: Instant,
     pub config: HomeConfig,
     handler: Option<cosmic_config::Config>,
@@ -263,6 +289,9 @@ pub struct State {
     pub notices: Vec<Notice>,
     pub battery: Option<Battery>,
     pub cards: Vec<Card>,
+    pub tasks: Tasks,
+    /// When to go back to the start view, because a window is in front of it.
+    reset: Option<Instant>,
 
     /// 0 shows the favourites, 1 the list of all applications in their place.
     pub list: Spring,
@@ -288,6 +317,8 @@ pub struct State {
     pub press: Option<Press>,
     pub hover: Option<(Host, Target)>,
     pub launching: Option<Launching>,
+    /// What was started a moment ago and has no window yet.
+    starting: Vec<(String, Instant)>,
     pub hits: [Vec<Hit>; 2],
     pub effects: Vec<Effect>,
 }
@@ -353,6 +384,7 @@ impl State {
             size: (0.0, 0.0),
             sheet_size: (0.0, 0.0),
             now: Instant::now(),
+            touched: Instant::now(),
             stepped: Instant::now(),
             config,
             handler,
@@ -366,6 +398,8 @@ impl State {
             notices: Vec::new(),
             battery: None,
             cards: Vec::new(),
+            tasks: Tasks::new(),
+            reset: None,
             list: Spring::new(0.0, 26.0, 1.0),
             scroll: Scroller::new(),
             scrub: None,
@@ -385,6 +419,7 @@ impl State {
             press: None,
             hover: None,
             launching: None,
+            starting: Vec::new(),
             hits: [Vec::new(), Vec::new()],
             effects: Vec::new(),
         }
@@ -442,20 +477,75 @@ impl State {
         if self.sheet_size.0 >= 1000.0 { 3 } else { 2 }
     }
 
+    // Open windows
+
+    /// Where the row of open windows is. In portrait there is no room for it, and by default there is none.
+    pub fn task_area(&self) -> Option<Area> {
+        let layout = self.layout();
+        if layout.portrait || !self.config.show_windows {
+            return None;
+        }
+        let (w, h) = self.size;
+        let height = (h * 0.235).clamp(90.0, 200.0).round();
+        let (left, right) = if layout.left {
+            (layout.rows.1 + 44.0, w - 32.0)
+        } else {
+            (0.0, layout.rows.0 - 44.0)
+        };
+        Some(Area {
+            left,
+            right,
+            start: layout.column.0,
+            top: h - 44.0 - height,
+            height,
+        })
+    }
+
+    /// Whether this place belongs to the row of open windows.
+    fn on_tasks(&self, x: f32, y: f32) -> bool {
+        self.task_area().is_some_and(|area| {
+            !self.tasks.all.is_empty()
+                && (area.left..area.right).contains(&x)
+                && y > area.top - tasks::LABEL
+        })
+    }
+
+    /// Returns whether the window became active or stopped being so.
+    pub fn window_changed(&mut self, window: Window) -> bool {
+        let screen = self.size.0 / self.size.1.max(1.0);
+        let changed = self.tasks.update(window, screen, self.now);
+        self.name_tasks();
+        if changed {
+            self.reset = self
+                .tasks
+                .covered()
+                .then(|| self.now + Duration::from_millis(600));
+        }
+        changed
+    }
+
+    fn name_tasks(&mut self) {
+        self.tasks.name_all(&self.all);
+        // What has a window is not starting any more.
+        let named = || self.tasks.all.iter().filter_map(|task| task.app.as_ref());
+        self.starting
+            .retain(|(id, _)| named().all(|app| app.id != *id));
+    }
+
     // Favourites
 
     /// Top of the first favourite and the distance between them.
     pub fn favorites_place(&self) -> (f32, f32) {
         let (_, h) = self.size;
         let count = self.favorites.len().max(1) as f32;
-        let row = ROW.min((h - 48.0) / count).max(52.0);
+        let row = FAVORITE.min((h - 48.0) / count).max(52.0);
         let extra = if self.editing { row } else { 0.0 };
         let block = row * count + extra;
         let top = if self.layout().portrait {
             // Low, where the thumb is.
             h - 44.0 - block
         } else {
-            (h - block) / 2.0 - 4.0
+            (h - block) / 2.0 - RAISED
         };
         (top.max(20.0), row)
     }
@@ -492,6 +582,7 @@ impl State {
 
     fn set_apps(&mut self, all: Vec<Arc<App>>) {
         self.all = all;
+        self.name_tasks();
         self.sort_out();
         self.place_favorites(false);
         self.find();
@@ -745,6 +836,14 @@ impl State {
             self.long_press();
         }
 
+        if let Some(area) = self.task_area() {
+            self.tasks.set_area(area);
+        }
+        if self.reset.is_some_and(|at| now >= at) {
+            self.reset = None;
+            self.launching = None;
+            self.go_home(true);
+        }
         self.follow_scrub(dt);
         let was_visible = self.sheet.pos < self.sheet_size.1;
         let holds_sheet = self
@@ -766,6 +865,7 @@ impl State {
             || !self.wave.resting()
             || self.scroll.moving()
             || self.grid.moving();
+        moving |= self.tasks.step(dt, now);
         for place in self.places.values_mut() {
             place.step(dt, 0.3);
             moving |= !place.resting();
@@ -820,7 +920,11 @@ impl State {
             }
         });
         let cards = self.cards.iter().map(|card| card.until).min();
-        [press, launching, cards].into_iter().flatten().min()
+        let tasks = self.tasks.next_wake();
+        [press, launching, cards, tasks, self.reset]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Moves the list or the grid to the letter under the finger.
@@ -862,14 +966,25 @@ impl State {
 
     // Launching
 
-    fn launch(&mut self, app: Arc<App>, action: Option<String>) {
-        if self
-            .launching
-            .as_ref()
-            .is_some_and(|launching| launching.id == app.id && action.is_none())
-        {
+    /// What a tap on an application does everywhere: go to its window, or start it if it has none.
+    fn open(&mut self, app: Arc<App>) {
+        let window = self.tasks.of(&app).next();
+        if let Some(window) = window {
+            self.set_focus(Focus::None);
+            self.effects.push(Effect::Activate(window));
             return;
         }
+        let now = self.now;
+        self.starting
+            .retain(|(_, at)| now.duration_since(*at) < START_LIMIT);
+        if self.starting.iter().all(|(id, _)| *id != app.id) {
+            self.starting.push((app.id.clone(), now));
+            self.launch(app, None);
+        }
+    }
+
+    /// Starts an application, or another window of it.
+    fn launch(&mut self, app: Arc<App>, action: Option<String>) {
         let mut lift = Spring::new(0.0, 24.0, 0.42);
         // A push instead of a target: the icon jumps and lands where it was.
         lift.vel = 9.0;
@@ -925,9 +1040,16 @@ impl State {
             action,
             on: None,
         };
-        let mut items: Vec<_> = app
+        let mut items = Vec::new();
+        if !app.single_window() {
+            let action = MenuAction::NewWindow;
+            items.push(item(fl!("new-window"), Symbol::NewWindow, action));
+        }
+        let new_window = app.new_window();
+        let others = app
             .actions
             .iter()
+            .filter(|action| Some(*action) != new_window)
             .take(4)
             .map(|action| {
                 item(
@@ -935,14 +1057,13 @@ impl State {
                     Symbol::Open,
                     MenuAction::Launch(action.id.clone()),
                 )
-            })
-            .collect();
+            });
+        items.extend(others);
         if self.config.is_hidden(&app.id) {
             items.push(item(fl!("show"), Symbol::Show, MenuAction::Show));
         }
         if self.favorites.iter().any(|favorite| favorite.id == app.id) {
             items.push(item(fl!("unpin"), Symbol::Unpin, MenuAction::Unpin));
-            items.push(item(fl!("move"), Symbol::Move, MenuAction::Move));
         } else if self.favorites.len() < self.max_favorites() {
             items.push(item(fl!("pin"), Symbol::Pin, MenuAction::Pin));
         } else {
@@ -952,6 +1073,12 @@ impl State {
         if !self.config.is_hidden(&app.id) {
             items.push(item(fl!("hide"), Symbol::Hide, MenuAction::Hide));
         }
+        let label = match self.tasks.of(app).count() {
+            0 => return items,
+            1 => fl!("close"),
+            _ => fl!("close-all"),
+        };
+        items.push(item(label, Symbol::Close, MenuAction::CloseWindows));
         items
     }
 
@@ -981,6 +1108,12 @@ impl State {
                 MenuAction::ShowMedia,
                 self.config.show_media,
             ),
+            item(
+                fl!("show-windows"),
+                Symbol::Windows,
+                MenuAction::ShowWindows,
+                self.config.show_windows,
+            ),
         ]
     }
 
@@ -1009,7 +1142,7 @@ impl State {
         true
     }
 
-    fn open_home_menu(&mut self, x: f32, y: f32, settings: bool) {
+    fn open_home_menu(&mut self, anchor: [f32; 4], settings: bool) {
         let item = |label, symbol, action| MenuItem {
             label,
             symbol,
@@ -1034,7 +1167,7 @@ impl State {
             title,
             items,
             rename: None,
-            anchor: [x, y, 0.0, 0.0],
+            anchor,
             open,
         });
     }
@@ -1056,13 +1189,25 @@ impl State {
             return;
         };
         let app = menu.app.clone();
-        let [x, y, ..] = menu.anchor;
+        let anchor = menu.anchor;
         let id = app.as_ref().map(|app| app.id.clone()).unwrap_or_default();
         match action {
             MenuAction::Nothing => return,
             MenuAction::Launch(action) => {
                 if let Some(app) = app {
                     self.launch(app, Some(action));
+                }
+            }
+            MenuAction::NewWindow => {
+                if let Some(app) = app {
+                    let action = app.new_window().map(|action| action.id.clone());
+                    self.launch(app, action);
+                }
+            }
+            MenuAction::CloseWindows => {
+                if let Some(app) = app {
+                    let close = self.tasks.of(&app).map(Effect::Close);
+                    self.effects.extend(close);
                 }
             }
             MenuAction::Pin => {
@@ -1083,7 +1228,7 @@ impl State {
                 self.config.unhide(&id);
                 self.save();
             }
-            MenuAction::Move | MenuAction::EditHome => {
+            MenuAction::EditHome => {
                 self.move_sheet(false, 0.0);
                 self.show_list(false);
                 self.editing = true;
@@ -1121,13 +1266,17 @@ impl State {
                 ]));
             }
             MenuAction::Settings => {
-                self.open_home_menu(x, y, true);
+                self.open_home_menu(anchor, true);
                 return;
             }
-            MenuAction::LeftHanded | MenuAction::ShowNotifications | MenuAction::ShowMedia => {
+            MenuAction::LeftHanded
+            | MenuAction::ShowNotifications
+            | MenuAction::ShowMedia
+            | MenuAction::ShowWindows => {
                 let value = match action {
                     MenuAction::LeftHanded => &mut self.config.left_handed,
                     MenuAction::ShowNotifications => &mut self.config.show_notifications,
+                    MenuAction::ShowWindows => &mut self.config.show_windows,
                     _ => &mut self.config.show_media,
                 };
                 *value = !*value;
@@ -1177,6 +1326,11 @@ impl State {
             mode = Mode::List {
                 from: self.scroll.pos,
             };
+        } else if self.tasks.scroll.vel.abs() > 60.0 && host == Host::Home && self.on_tasks(x, y) {
+            self.tasks.scroll.jump(self.tasks.scroll.pos);
+            mode = Mode::Tasks {
+                from: self.tasks.scroll.pos,
+            };
         } else if self.grid.vel.abs() > 60.0 && host == Host::Sheet {
             self.grid.jump(self.grid.pos);
             mode = Mode::Grid {
@@ -1188,12 +1342,16 @@ impl State {
                 from: self.sheet.pos,
             };
             self.sheet.hold(self.sheet.pos);
+        } else if target == Some(Target::Outside) {
+            // This closes the menu and is good for nothing else, whatever the finger does then.
+            self.close_menu(false);
+            mode = Mode::Over;
         } else if target == Some(Target::Alphabet) && !self.sections.is_empty() {
             mode = Mode::Scrub;
             self.start_scrub(host, x, y);
         }
         let mut velocity = Velocity::default();
-        velocity.push(self.now, x, y);
+        velocity.push(self.touched, x, y);
         self.press = Some(Press {
             finger,
             host,
@@ -1272,14 +1430,14 @@ impl State {
 
     pub fn moved(&mut self, host: Host, finger: Option<i32>, x: f32, y: f32) {
         let y = y - self.inset_of(host);
-        let now = self.now;
+        let touched = self.touched;
         let Some(press) = self.press.as_mut().filter(|press| press.finger == finger) else {
             if finger.is_none() {
                 self.hover = self.hit(host, x, y).map(|hit| (host, hit.target.clone()));
             }
             return;
         };
-        press.velocity.push(now, x, y);
+        press.velocity.push(touched, x, y);
         let (dx, dy) = (x - press.start.0, y - press.start.1);
         if press.mode == Mode::Pending && dx.abs().max(dy.abs()) > SLOP {
             self.decide(dx, dy);
@@ -1287,6 +1445,15 @@ impl State {
         let Some(press) = &self.press else { return };
         match press.mode {
             Mode::Pending | Mode::Over => {}
+            Mode::Menu => {
+                if dx.abs().max(dy.abs()) > SLOP {
+                    let entry = self.hit(host, x, y).map(|hit| hit.target.clone());
+                    let entry = entry.filter(|target| matches!(target, Target::MenuItem(_)));
+                    if let Some(press) = &mut self.press {
+                        press.target = entry;
+                    }
+                }
+            }
             Mode::Scrub => self.move_scrub(x, y),
             Mode::Sheet { from } => {
                 self.sheet.hold((from + dy).clamp(0.0, self.sheet_size.1));
@@ -1316,6 +1483,8 @@ impl State {
                 }
             }
             Mode::Reorder { grab } => self.reorder(y - grab),
+            Mode::Tasks { from } => self.tasks.scroll.drag(from + dx),
+            Mode::Task(id) => self.tasks.drag(id, dy),
         }
     }
 
@@ -1350,8 +1519,14 @@ impl State {
             } else {
                 Mode::Over
             }
+        } else if !vertical && host == Host::Home && self.on_tasks(start.0, start.1) {
+            Mode::Tasks {
+                from: self.tasks.scroll.pos,
+            }
         } else if !vertical {
             Mode::Over
+        } else if let Some(Target::Task(id)) = target {
+            Mode::Task(id)
         } else {
             match host {
                 Host::Sheet => match target {
@@ -1428,10 +1603,16 @@ impl State {
             return;
         }
         let press = self.press.take().unwrap();
-        let (vx, vy) = press.velocity.at(self.now);
+        let (vx, vy) = press.velocity.at(self.touched);
         match press.mode {
             Mode::Pending => self.tap(press.host, press.target, press.start),
             Mode::Over => {}
+            Mode::Menu => {
+                // Without a movement, or beside the entries, the menu stays for a tap.
+                if let Some(Target::MenuItem(i)) = press.target {
+                    self.menu_action(i);
+                }
+            }
             Mode::Scrub => self.end_scrub(),
             Mode::Sheet { from } => {
                 let height = self.sheet_size.1;
@@ -1474,6 +1655,12 @@ impl State {
                     menu.open.target = f32::from(u8::from(open));
                 }
             }
+            Mode::Tasks { .. } => self.tasks.scroll.release(vx),
+            Mode::Task(id) => {
+                if self.tasks.drop_card(id, vy, self.now) {
+                    self.effects.push(Effect::Close(id));
+                }
+            }
             Mode::Reorder { .. } => {
                 self.dragged = None;
                 let order: Vec<_> = self.favorites.iter().map(|app| app.id.clone()).collect();
@@ -1493,7 +1680,7 @@ impl State {
         }
         let row = scrub.row.and_then(|row| self.apps.get(row)).cloned();
         if let Some(app) = row {
-            self.launch(app, None);
+            self.open(app);
         } else if scrub.inside {
             // Lifted away from the list: nothing was wanted.
             self.show_list(false);
@@ -1525,10 +1712,13 @@ impl State {
                     spring.target = 0.0;
                 }
             }
+            Mode::Tasks { .. } => self.tasks.scroll.release(0.0),
+            Mode::Task(id) => _ = self.tasks.drop_card(id, f32::MAX, self.now),
             Mode::Reorder { .. } => {
                 self.dragged = None;
                 self.save();
             }
+            Mode::Menu => self.close_menu(false),
             Mode::Pending | Mode::Over => {}
         }
     }
@@ -1551,7 +1741,7 @@ impl State {
         self.press = None;
     }
 
-    pub fn wheel(&mut self, host: Host, x: f32, delta: f32) {
+    pub fn wheel(&mut self, host: Host, x: f32, y: f32, delta: f32) {
         if self.menu.is_some() || self.press.is_some() {
             return;
         }
@@ -1565,6 +1755,9 @@ impl State {
                 if self.list.target == 1.0 && x > left - 60.0 && x < right + 60.0 {
                     self.scroll
                         .jump((self.scroll.pos + delta).clamp(0.0, self.scroll.max));
+                } else if self.on_tasks(x, y - self.inset) {
+                    let scroll = &mut self.tasks.scroll;
+                    scroll.jump((scroll.pos + delta).clamp(0.0, scroll.max));
                 } else if delta > 0.0 {
                     self.move_sheet(true, 0.0);
                 }
@@ -1579,18 +1772,26 @@ impl State {
         if self.menu.is_some() || self.editing {
             return;
         }
+        // The menu keeps clear of the finger.
+        let around = [x - FINGER, y - FINGER, 2.0 * FINGER, 2.0 * FINGER];
         match target {
             Some(target @ (Target::Favorite(_) | Target::Listed(_) | Target::Cell(_))) => {
                 if self.open_app_menu(host, &target)
                     && let Some(menu) = &mut self.menu
                 {
                     menu.open.target = 1.0;
+                    menu.anchor = around;
                 }
             }
             None if host == Host::Home && self.list.target == 0.0 => {
-                self.open_home_menu(x, y, false)
+                self.open_home_menu(around, false)
             }
-            _ => {}
+            _ => return,
+        }
+        if let Some(press) = &mut self.press
+            && self.menu.is_some()
+        {
+            press.mode = Mode::Menu;
         }
     }
 
@@ -1600,7 +1801,7 @@ impl State {
                 if !self.editing
                     && let Some(app) = self.target_app(&target)
                 {
-                    self.launch(app, None);
+                    self.open(app);
                 }
             }
             Some(Target::Alphabet | Target::MenuBody | Target::SheetHeader) => {}
@@ -1613,7 +1814,7 @@ impl State {
                         .find(|app| media.names.iter().any(|name| app.is_called(name)))
                 });
                 if let Some(app) = player.cloned() {
-                    self.launch(app, None);
+                    self.open(app);
                 }
             }
             Some(Target::Notifications) => {
@@ -1629,7 +1830,7 @@ impl State {
                 match card.kind {
                     CardKind::NewApp(id) => {
                         if let Some(app) = self.app(&id).cloned() {
-                            self.launch(app, None);
+                            self.open(app);
                         }
                     }
                     CardKind::Download(path) | CardKind::Storage(path) => {
@@ -1649,6 +1850,7 @@ impl State {
                     self.save();
                 }
             }
+            Some(Target::Task(id)) => self.effects.push(Effect::Activate(id)),
             Some(Target::CloseCard(i)) => {
                 if i < self.cards.len() {
                     self.cards.remove(i);
@@ -1727,11 +1929,11 @@ impl State {
                     let typed = !self.query.text.trim().is_empty();
                     let chosen = self.selected.or(typed.then_some(0));
                     if let Some(app) = chosen.and_then(|i| self.cells().get(i)).cloned() {
-                        self.launch(app, None);
+                        self.open(app);
                     }
                 } else if let Some(app) = self.selected.and_then(|i| self.favorites.get(i)).cloned()
                 {
-                    self.launch(app, None);
+                    self.open(app);
                 }
             }
             Key::Backspace => {
@@ -1870,5 +2072,265 @@ mod tests {
         assert_eq!(taps(&mut state), 0);
         state.up(Some(2));
         assert_eq!(taps(&mut state), 1);
+    }
+
+    /// Moves a finger in steps of 12 ms and lifts it. The events may arrive together.
+    fn swipe(state: &mut State, from: (f32, f32), to: (f32, f32), together: bool) {
+        let start = state.now;
+        let time = |i: u64| start + Duration::from_millis(12 * i);
+        state.touched = start;
+        state.down(Host::Home, Some(0), from.0, from.1);
+        for i in 1..=12 {
+            state.touched = time(i);
+            state.now = if together { time(12) } else { time(i) };
+            let part = i as f32 / 12.0;
+            state.moved(
+                Host::Home,
+                Some(0),
+                from.0 + (to.0 - from.0) * part,
+                from.1 + (to.1 - from.1) * part,
+            );
+        }
+        state.up(Some(0));
+    }
+
+    #[test]
+    fn a_swipe_up_opens_all_applications_from_everywhere() {
+        for together in [false, true] {
+            for from in [(640.0, 700.0), (640.0, 300.0), (50.0, 90.0), (900.0, 400.0)] {
+                let mut state = state();
+                swipe(&mut state, from, (from.0 + 20.0, from.1 - 250.0), together);
+                assert!(state.sheet_is_open(), "{from:?} {together}");
+            }
+            // Down, sideways and very short is something else.
+            for to in [(640.0, 650.0), (940.0, 420.0)] {
+                let mut state = state();
+                swipe(&mut state, (640.0, 400.0), to, together);
+                assert!(!state.sheet_is_open(), "{to:?}");
+            }
+        }
+    }
+
+    fn open_window(state: &mut State, id: u32, active: bool) {
+        state.window_changed(Window {
+            id,
+            active,
+            ..Window::default()
+        });
+    }
+
+    #[test]
+    fn open_windows_scroll_close_and_return() {
+        let mut state = state();
+        state.config.show_windows = true;
+        for id in 1..=6 {
+            open_window(&mut state, id, false);
+        }
+        state.tick(Instant::now());
+        let area = state.task_area().unwrap();
+        let (x, y) = (area.right - 60.0, area.top + 50.0);
+        state.hits[0].push(Hit {
+            x: x - 50.0,
+            y: area.top,
+            w: 100.0,
+            h: area.height,
+            target: Target::Task(1),
+        });
+        state.down(Host::Home, Some(0), x, y);
+        state.up(Some(0));
+        assert!(matches!(state.effects[..], [Effect::Activate(1)]));
+        state.effects.clear();
+        swipe(&mut state, (x, y), (x + 5.0, y - 150.0), false);
+        assert!(matches!(state.effects[..], [Effect::Close(1)]));
+        assert!(!state.sheet_is_open());
+        state.effects.clear();
+        swipe(&mut state, (x - 200.0, y), (x, y + 10.0), false);
+        assert!(state.tasks.scroll.vel > 0.0 && state.effects.is_empty());
+    }
+
+    #[test]
+    fn a_window_in_front_brings_back_the_start_view() {
+        let mut state = state();
+        state.command(Command::Apps);
+        open_window(&mut state, 1, true);
+        let start = state.now;
+        state.tick(start + Duration::from_millis(700));
+        assert!(!state.sheet_is_open());
+        // A command that comes later is not undone.
+        state.command(Command::Apps);
+        state.tick(start + Duration::from_millis(2000));
+        assert!(state.sheet_is_open());
+    }
+
+    /// A home view with two applications: a browser, and a web application made with it.
+    fn state_with_apps() -> State {
+        use crate::apps::tests::installed;
+        let mut state = state();
+        let class = Some("brave-browser");
+        let mut browser = installed("brave-browser", "brave", class);
+        browser.actions = vec![apps::Action {
+            id: "new-window".into(),
+            name: "New Window".into(),
+        }];
+        let web = installed("brave-abcd-Default", "brave --app-id=abcd", None);
+        state.config.favorites = vec!["brave-browser".into(), "brave-abcd-Default".into()];
+        state.set_apps(vec![Arc::new(browser), Arc::new(web)]);
+        state.hits[0].clear();
+        for i in 0..2 {
+            state.hits[0].push(Hit {
+                x: 800.0,
+                y: 100.0 + 68.0 * i as f32,
+                w: 400.0,
+                h: 68.0,
+                target: Target::Favorite(i),
+            });
+        }
+        state
+    }
+
+    fn window(state: &mut State, id: u32, app: &str, active: bool) {
+        state.window_changed(Window {
+            id,
+            app_id: app.into(),
+            title: String::new(),
+            active,
+        });
+    }
+
+    fn tap(state: &mut State, x: f32, y: f32) -> Vec<String> {
+        state.down(Host::Home, Some(0), x, y);
+        state.up(Some(0));
+        done(state)
+    }
+
+    /// What the program was told to do.
+    fn done(state: &mut State) -> Vec<String> {
+        std::mem::take(&mut state.effects)
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Launch { app, action } => Some(format!(
+                    "start {} {}",
+                    app.id,
+                    action.as_deref().unwrap_or("-")
+                )),
+                Effect::Activate(id) => Some(format!("activate {id}")),
+                Effect::Close(id) => Some(format!("close {id}")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tap_goes_to_the_open_window() {
+        let mut state = state_with_apps();
+        window(&mut state, 1, "brave-browser", false);
+        assert_eq!(tap(&mut state, 900.0, 130.0), ["activate 1"]);
+        // The web application is another one.
+        assert_eq!(
+            tap(&mut state, 900.0, 200.0),
+            ["start brave-abcd-Default -"]
+        );
+        window(&mut state, 2, "brave-abcd-Default", false);
+        assert_eq!(tap(&mut state, 900.0, 200.0), ["activate 2"]);
+        assert_eq!(tap(&mut state, 900.0, 130.0), ["activate 1"]);
+        // Of two windows the one used last.
+        window(&mut state, 3, "Brave-Browser", true);
+        state.tick(state.now + Duration::from_secs(2));
+        window(&mut state, 3, "Brave-Browser", false);
+        assert_eq!(tap(&mut state, 900.0, 130.0), ["activate 3"]);
+        // Once they are closed it starts again.
+        for id in [1, 3] {
+            state.tasks.closed(id, state.now);
+        }
+        assert_eq!(tap(&mut state, 900.0, 130.0), ["start brave-browser -"]);
+    }
+
+    #[test]
+    fn a_second_tap_does_not_start_twice() {
+        let mut state = state_with_apps();
+        assert_eq!(tap(&mut state, 900.0, 130.0).len(), 1);
+        assert!(tap(&mut state, 900.0, 130.0).is_empty());
+        // Another application in between changes nothing.
+        assert_eq!(tap(&mut state, 900.0, 200.0).len(), 1);
+        assert!(tap(&mut state, 900.0, 130.0).is_empty());
+        state.now += START_LIMIT;
+        assert_eq!(tap(&mut state, 900.0, 130.0).len(), 1);
+        // Its window came and went.
+        window(&mut state, 1, "brave-browser", false);
+        state.tasks.closed(1, state.now);
+        assert_eq!(tap(&mut state, 900.0, 130.0).len(), 1);
+    }
+
+    /// Holds a favourite until its menu opens, and puts two entries of it on the screen.
+    fn hold(state: &mut State) {
+        state.down(Host::Home, Some(0), 900.0, 130.0);
+        state.tick(state.now + LONG_PRESS);
+        let menu = state.menu.as_ref().expect("no menu");
+        assert_eq!(menu.items[0].action, MenuAction::NewWindow);
+        let size = (1280.0, 760.0);
+        let hit = |x, y, w, h, target| Hit { x, y, w, h, target };
+        state.hits[0].push(hit(0.0, 0.0, size.0, size.1, Target::Outside));
+        for i in 0..menu.items.len() {
+            let y = 110.0 + 48.0 * i as f32;
+            state.hits[0].push(hit(600.0, y, 264.0, 48.0, Target::MenuItem(i)));
+        }
+    }
+
+    #[test]
+    fn holding_and_sliding_chooses_from_the_menu() {
+        let mut state = state_with_apps();
+        window(&mut state, 1, "brave-browser", false);
+        window(&mut state, 2, "brave-browser", false);
+        hold(&mut state);
+        state.moved(Host::Home, Some(0), 700.0, 130.0);
+        assert!(state.press.as_ref().unwrap().target == Some(Target::MenuItem(0)));
+        state.up(Some(0));
+        assert_eq!(done(&mut state), ["start brave-browser new-window"]);
+
+        // The last entry closes all windows.
+        let mut state = state_with_apps();
+        window(&mut state, 1, "brave-browser", false);
+        window(&mut state, 2, "brave-browser", false);
+        hold(&mut state);
+        let last = state.menu.as_ref().unwrap().items.len() as f32 - 1.0;
+        state.moved(Host::Home, Some(0), 700.0, 130.0 + 48.0 * last);
+        state.up(Some(0));
+        assert_eq!(done(&mut state), ["close 1", "close 2"]);
+    }
+
+    #[test]
+    fn lifting_leaves_the_menu_for_a_tap() {
+        let mut state = state_with_apps();
+        hold(&mut state);
+        state.up(Some(0));
+        assert!(done(&mut state).is_empty());
+        assert_eq!(state.menu.as_ref().unwrap().open.target, 1.0);
+        assert_eq!(
+            tap(&mut state, 700.0, 130.0),
+            ["start brave-browser new-window"]
+        );
+
+        // A touch beside it closes it and starts nothing, as a tap and as a swipe.
+        for to in [130.0, 20.0] {
+            let mut state = state_with_apps();
+            hold(&mut state);
+            state.up(Some(0));
+            swipe(&mut state, (1000.0, 130.0), (1000.0, to), false);
+            assert_eq!(state.menu.as_ref().unwrap().open.target, 0.0);
+            assert!(done(&mut state).is_empty() && !state.sheet_is_open());
+        }
+    }
+
+    #[test]
+    fn scrolling_opens_no_menu() {
+        let mut state = state_with_apps();
+        // A short rest before the movement, then a long one in the middle of it.
+        state.down(Host::Home, Some(0), 900.0, 130.0);
+        state.tick(state.now + Duration::from_millis(300));
+        state.moved(Host::Home, Some(0), 900.0, 110.0);
+        state.tick(state.now + Duration::from_secs(1));
+        assert!(state.menu.is_none());
+        state.up(Some(0));
+        assert!(done(&mut state).is_empty());
     }
 }

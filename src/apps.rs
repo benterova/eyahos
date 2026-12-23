@@ -41,6 +41,13 @@ impl App {
             .map(|word| fold(word))
             .collect();
         keywords.extend(entry.generic_name(locales).map(|name| fold(&name)));
+        let name = match without_prefix(&name) {
+            Some(short) => {
+                keywords.push(fold(&name));
+                short
+            }
+            None => name,
+        };
         let actions = entry
             .actions()
             .unwrap_or_default()
@@ -73,6 +80,85 @@ impl App {
 
     pub fn letter(&self) -> char {
         letter(&self.key)
+    }
+
+    /// How surely a window with this application id belongs to this application, 0 if it does not.
+    pub fn kinship(&self, window: &str) -> u8 {
+        let window = window.strip_suffix(".desktop").unwrap_or(window);
+        if window.is_empty() {
+            return 0;
+        }
+        let same = |own: &str| own.eq_ignore_ascii_case(window);
+        if same(&self.id) {
+            return 6;
+        }
+        let class = self.wm_class.as_deref().unwrap_or_default();
+        // A web application is not its browser, although both come from the same program.
+        let (is_web, window_is_web) = (self.is_web(), is_web_id(window));
+        if is_web || window_is_web {
+            let of = |id: &str| web_key(id).map(str::to_ascii_lowercase);
+            let own = of(&self.id).or_else(|| of(class));
+            return match (own, of(window)) {
+                (Some(own), Some(window)) if own == window => 5,
+                _ if is_web && window_is_web && same(class) => 5,
+                _ => 0,
+            };
+        }
+        if same(class) {
+            return 5;
+        }
+        if self.entry.desktop_entry("X-Flatpak").is_some_and(same) {
+            return 4;
+        }
+        // `org.example.Player` and `player`, or `some-app` and `some_app`.
+        let plain = |id: &str| {
+            let last = id.rsplit('.').next().unwrap_or(id);
+            let letters = last.chars().filter(|c| c.is_alphanumeric());
+            letters.flat_map(char::to_lowercase).collect::<String>()
+        };
+        let name = plain(window);
+        let short = !window.contains('.') || !self.id.contains('.');
+        if short && !name.is_empty() && name == plain(&self.id) {
+            return 3;
+        }
+        let program = self.program();
+        u8::from(!program.is_empty() && !window.contains('.') && name == plain(&program)) * 2
+    }
+
+    fn is_web(&self) -> bool {
+        let exec = self.entry.exec().unwrap_or_default();
+        is_web_id(&self.id) || exec.contains("--app-id=") || exec.contains("--app=")
+    }
+
+    /// The program that the desktop file starts, without what only leads to it.
+    fn program(&self) -> String {
+        let mut words = self.entry.exec().unwrap_or_default().split_whitespace();
+        let first = words.next().unwrap_or_default().trim_matches('"');
+        let first = first.rsplit('/').next().unwrap_or_default();
+        match first {
+            "flatpak" => words
+                .find_map(|word| word.strip_prefix("--command="))
+                .unwrap_or_default()
+                .to_owned(),
+            // These start many different applications.
+            "env" | "sh" | "bash" | "python" | "python3" | "electron" | "java" | "snap"
+            | "wine" | "gapplication" => String::new(),
+            _ => first.to_owned(),
+        }
+    }
+
+    /// The action of the desktop file that opens another window.
+    pub fn new_window(&self) -> Option<&Action> {
+        self.actions.iter().find(|action| {
+            let letters = action.id.chars().filter(|c| c.is_alphanumeric());
+            let id: String = letters.flat_map(char::to_lowercase).collect();
+            id == "newwindow" || id == "newemptywindow"
+        })
+    }
+
+    /// Whether the application cannot have a second window.
+    pub fn single_window(&self) -> bool {
+        self.entry.single_main_window()
     }
 
     /// Whether another program means this application when it names itself `name`.
@@ -114,6 +200,50 @@ impl cosmic_launch::Executable for App {
     fn is_terminal(&self) -> bool {
         self.entry.terminal()
     }
+}
+
+/// The name without the name of the desktop in front of it. That is the same for many applications here, and would put
+/// all of them under C.
+fn without_prefix(name: &str) -> Option<String> {
+    let short = ["cosmic ", "cosmic-ext-"].iter().find_map(|prefix| {
+        let start = name.get(..prefix.len())?;
+        start
+            .eq_ignore_ascii_case(prefix)
+            .then(|| name[prefix.len()..].trim())
+    })?;
+    let mut letters = short.chars();
+    let first = letters.next()?;
+    Some(first.to_uppercase().chain(letters).collect())
+}
+
+/// Whether an id has the form that browsers of the Chromium family give to web applications, such as
+/// `brave-abcdef-Default` or `crx_abcdef`.
+fn is_web_id(id: &str) -> bool {
+    web_key(id).is_some()
+}
+
+/// The part of the id of a web application that is its own.
+fn web_key(id: &str) -> Option<&str> {
+    // Ids are ASCII. Others are no web applications.
+    if !id.is_ascii() {
+        return None;
+    }
+    let lower = id.to_ascii_lowercase();
+    if let Some(at) = lower.find("crx_") {
+        return Some(&id[at + 4..]).filter(|key| !key.is_empty());
+    }
+    let start = lower.rfind('.').map_or(0, |dot| dot + 1);
+    // Addresses in ids have dots, too.
+    let start = ["brave-", "chrome-", "chromium-", "msedge-", "vivaldi-"]
+        .iter()
+        .filter_map(|browser| Some(lower.find(browser)? + browser.len()))
+        .min()
+        .unwrap_or(start);
+    let end = lower
+        .rfind("-default")
+        .filter(|at| at + 8 == lower.len())
+        .or_else(|| lower.rfind("-profile"))?;
+    (start < end && start > 0).then(|| &id[start..end])
 }
 
 /// Lower case and without accents.
@@ -240,8 +370,18 @@ pub fn search(apps: &[Arc<App>], query: &str) -> Vec<Arc<App>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    pub fn installed(id: &str, exec: &str, class: Option<&str>) -> App {
+        let mut entry = fde::DesktopEntry::from_appid(id.to_owned());
+        entry.add_desktop_entry("Name".into(), id.into());
+        entry.add_desktop_entry("Exec".into(), exec.into());
+        if let Some(class) = class {
+            entry.add_desktop_entry("StartupWMClass".into(), class.into());
+        }
+        App::new(entry, &[])
+    }
 
     fn app(name: &str) -> Arc<App> {
         let mut entry = fde::DesktopEntry::from_appid(name.to_lowercase());
@@ -311,6 +451,86 @@ mod tests {
     fn search_finds_initials() {
         let apps = sorted(&["Visual Studio Code", "Videos"]);
         assert_eq!(names(&search(&apps, "vsc")), ["Visual Studio Code"]);
+    }
+
+    #[test]
+    fn the_name_of_the_desktop_does_not_count() {
+        let apps = sorted(&[
+            "COSMIC Reader",
+            "Cosmic Tweaks",
+            "cosmic-ext-calculator",
+            "Cosmic",
+            "Cosmicomics",
+            "Zed",
+        ]);
+        assert_eq!(
+            names(&apps),
+            [
+                "Calculator",
+                "Cosmic",
+                "Cosmicomics",
+                "Reader",
+                "Tweaks",
+                "Zed"
+            ]
+        );
+        assert_eq!(apps[3].letter(), 'R');
+        assert_eq!(names(&search(&apps, "cosmic r")), ["Reader"]);
+        assert_eq!(names(&search(&apps, "cosmic")).len(), 5);
+        assert_eq!(names(&search(&apps, "twe")), ["Tweaks"]);
+        assert_eq!(without_prefix("COSMIC "), None);
+        assert_eq!(without_prefix("Éclair"), None);
+    }
+
+    #[test]
+    fn windows_find_their_application() {
+        let files = installed("com.system76.CosmicFiles", "cosmic-files %U", None);
+        assert_eq!(files.kinship("com.system76.CosmicFiles"), 6);
+        assert_eq!(files.kinship("COM.SYSTEM76.cosmicfiles"), 6);
+        assert_eq!(files.kinship("com.system76.CosmicTerm"), 0);
+        assert_eq!(files.kinship("org.gnome.Files"), 0);
+        assert_eq!(files.kinship(""), 0);
+        let claude = installed(
+            "claude-desktop",
+            "/usr/bin/claude-desktop %u",
+            Some("Claude"),
+        );
+        assert!(claude.kinship("claude") > 0 && claude.kinship("Claude-Desktop") > 0);
+        let teams =
+            "flatpak run --command=teams-for-linux com.github.IsmaelMartinez.teams_for_linux";
+        let teams = installed("com.github.IsmaelMartinez.teams_for_linux", teams, None);
+        assert!(teams.kinship("teams-for-linux") > 0);
+        let vesktop = installed(
+            "dev.vencord.Vesktop",
+            "flatpak run dev.vencord.Vesktop",
+            None,
+        );
+        assert!(vesktop.kinship("vesktop") > 0 && vesktop.kinship("flatpak") == 0);
+        let code = installed("editor", "/opt/bin/code --new", None);
+        assert!(code.kinship("Code") > 0);
+    }
+
+    #[test]
+    fn web_applications_are_not_their_browser() {
+        let exec = "/usr/bin/brave --profile-directory=Default --app-id=abcd";
+        let browser = installed("brave-browser", "/usr/bin/brave %U", Some("brave-browser"));
+        let web = installed("brave-abcd-Default", exec, Some("crx_abcd"));
+        let flatpak = "com.brave.Browser.flextop.brave-abcd-Default";
+        let flatpak = installed(flatpak, exec, Some("crx_abcd"));
+        let other = installed("brave-efgh-Default", exec, Some("brave-browser"));
+        for window in ["brave-abcd-Default", "crx_abcd", "BRAVE-ABCD-DEFAULT"] {
+            assert_eq!(browser.kinship(window), 0, "{window}");
+            assert_eq!(other.kinship(window), 0, "{window}");
+            assert!(web.kinship(window) > 0, "{window}");
+            assert!(flatpak.kinship(window) > 0, "{window}");
+        }
+        for window in ["brave-browser", "Brave-browser", "brave"] {
+            assert!(browser.kinship(window) > 0, "{window}");
+            assert_eq!(web.kinship(window) + other.kinship(window), 0, "{window}");
+        }
+        let page = installed("brave-example.com__mail-Default", exec, None);
+        assert!(page.kinship("brave-example.com__mail-Default") > 0);
+        assert_eq!(page.kinship("brave-example.com__news-Default"), 0);
     }
 
     #[test]

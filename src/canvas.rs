@@ -498,7 +498,7 @@ const EVEN: u32 = 0x00ff_00ff;
 
 /// Multiplies all four channels with `factor / 255`.
 #[inline(always)]
-fn scale(color: u32, factor: u32) -> u32 {
+pub fn scale(color: u32, factor: u32) -> u32 {
     let mul = |part: u32| {
         let product = part * factor + 0x0080_0080;
         ((product + ((product >> 8) & EVEN)) >> 8) & EVEN

@@ -383,6 +383,28 @@ impl<'a> Painter<'a> {
         true
     }
 
+    /// The picture of a window. While it is pressed it is a little smaller.
+    pub fn card(&mut self, image: &Rc<Image>, x: f32, y: f32, zoom: f32) {
+        let opacity = (self.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+        if opacity == 0 {
+            return;
+        }
+        let image = image.clone();
+        let left = self.px(x + self.shift.0);
+        let top = self.px(y + self.shift.1 + self.origin);
+        let (w, h) = (image.w as f32 * zoom, image.h as f32 * zoom);
+        let (w, h) = (w.round() as i32, h.round() as i32);
+        let bounds = Rect::new(left + (image.w - w) / 2, top + (image.h - h) / 2, w, h);
+        self.push(
+            bounds,
+            if zoom == 1.0 {
+                Shape::Image { image, opacity }
+            } else {
+                Shape::Scaled { image, opacity }
+            },
+        );
+    }
+
     /// The gradient below everything on the home surface.
     pub fn scrim(&mut self, across: bool, alpha: impl Fn(f32) -> f32, mirrored: bool) {
         let key = (self.clip.w, self.clip.h, mirrored);

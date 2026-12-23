@@ -2,21 +2,28 @@
 
 //! The connection to the compositor and the main loop. The program sleeps unless something moves or happens.
 
+use crate::capture::{self, Shots};
 use crate::icons;
 use crate::paint::Resources;
 use crate::services::{self, Command, Request};
 use crate::surface::Surface;
+use crate::tasks::{self, Tasks, Window};
 use crate::ui::{CardKind, Effect, Host, Key, Ui};
 use crate::view::sheet_margin;
-use crate::watch::{self, Change};
+use crate::watch::{self, Change, Watch};
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, LoopHandle, RegistrationToken, channel};
 use calloop_wayland_source::WaylandSource;
+use cosmic_client_toolkit::cosmic_protocols::toplevel_info::v1::client::zcosmic_toplevel_handle_v1;
+use cosmic_client_toolkit::cosmic_protocols::toplevel_management::v1::client::zcosmic_toplevel_manager_v1::ZcosmicToplelevelManagementCapabilitiesV1;
+use cosmic_client_toolkit::screencopy::{
+    CaptureFrame, CaptureSession, FailureReason, Formats, Frame,
+    ScreencopyHandler, ScreencopyState,
+};
+use cosmic_client_toolkit::toplevel_info::{ToplevelInfoHandler, ToplevelInfoState};
+use cosmic_client_toolkit::toplevel_management::{ToplevelManagerHandler, ToplevelManagerState};
 use smithay_client_toolkit::activation::{ActivationHandler, ActivationState, RequestDataExt};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, Region};
-use smithay_client_toolkit::foreign_toplevel_list::{
-    ForeignToplevelList, ForeignToplevelListHandler,
-};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{
@@ -34,7 +41,7 @@ use smithay_client_toolkit::shell::wlr_layer::{
 };
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{
-    delegate_activation, delegate_compositor, delegate_foreign_toplevel_list, delegate_keyboard,
+    delegate_activation, delegate_compositor, delegate_keyboard,
     delegate_layer, delegate_output, delegate_pointer, delegate_registry, delegate_seat,
     delegate_shm, delegate_touch, registry_handlers,
 };
@@ -43,7 +50,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface, wl_touch};
-use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
@@ -97,11 +104,14 @@ pub fn run(command: Option<Command>) {
         CompositorState::bind(&globals, &qh).unwrap_or_else(|_| missing("wl_compositor"));
     let layer_shell = LayerShell::bind(&globals, &qh).unwrap_or_else(|_| missing("layer shell"));
     let shm = Shm::bind(&globals, &qh).unwrap_or_else(|_| missing("wl_shm"));
+    let registry = RegistryState::new(&globals);
     let mut app = App {
-        registry: RegistryState::new(&globals),
         seats: SeatState::new(&globals, &qh),
         outputs: OutputState::new(&globals, &qh),
-        toplevels: ForeignToplevelList::new(&globals, &qh),
+        toplevels: ToplevelInfoState::try_new(&registry, &qh),
+        manager: ToplevelManagerState::try_new(&registry, &qh),
+        shots: capture::bind(&globals, &qh),
+        registry,
         activation: ActivationState::bind(&globals, &qh).ok(),
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional: globals.bind(&qh, 1..=1, ()).ok(),
@@ -121,6 +131,7 @@ pub fn run(command: Option<Command>) {
         modifiers: Modifiers::default(),
         serial: 0,
         finger_host: Vec::new(),
+        touch_clock: None,
         text_input: None,
         composing: Composing::default(),
         dirty: true,
@@ -128,6 +139,8 @@ pub fn run(command: Option<Command>) {
         moving: false,
         waiting: None,
         margin: PARKED,
+        watch: None,
+        pictures: false,
         timer: None,
         reload_at: None,
         minute: jiff::ZonedDateTime::now().minute(),
@@ -137,8 +150,7 @@ pub fn run(command: Option<Command>) {
         app.ui.state.command(command);
     }
 
-    // The watcher stops when it is dropped.
-    let _watcher = watch::start(changes);
+    app.watch = watch::start(changes);
     handle
         .insert_source(event_queue, |event, (), app: &mut App| {
             if let channel::Event::Msg(event) = event {
@@ -214,7 +226,9 @@ struct App {
     registry: RegistryState,
     seats: SeatState,
     outputs: OutputState,
-    toplevels: ForeignToplevelList,
+    toplevels: Option<ToplevelInfoState>,
+    manager: Option<ToplevelManagerState>,
+    shots: Shots,
     activation: Option<ActivationState>,
     viewporter: Option<WpViewporter>,
     fractional: Option<WpFractionalScaleManagerV1>,
@@ -238,6 +252,8 @@ struct App {
     serial: u32,
     /// The surface that each finger went down on.
     finger_host: Vec<(i32, Host)>,
+    /// When the last finger went down, in the time of the events and in ours.
+    touch_clock: Option<(u32, Instant)>,
     text_input: Option<ZwpTextInputV3>,
     composing: Composing,
 
@@ -249,6 +265,9 @@ struct App {
     /// When the compositor was asked to tell when the next frame is due.
     waiting: Option<Instant>,
     margin: i32,
+    watch: Option<Watch>,
+    /// The row of open windows is on.
+    pictures: bool,
     timer: Option<(Instant, RegistrationToken)>,
     reload_at: Option<Instant>,
     minute: i8,
@@ -315,6 +334,9 @@ impl App {
                 .set_opaque_region(Some(region.wl_region()));
         }
         let (home, sheet) = (surfaces.home.size, surfaces.sheet.size);
+        if host == Host::Home {
+            self.picture_all();
+        }
         if host == Host::Sheet {
             self.ui.state.resize(host, (size.0 as f32, size.1 as f32));
         }
@@ -335,11 +357,75 @@ impl App {
         self.prepare_sheet = true;
     }
 
+    // Open windows
+
+    fn window_changed(&mut self, handle: &ExtForeignToplevelHandleV1) {
+        let Some(info) = self.toplevels.as_ref().and_then(|state| state.info(handle)) else {
+            return;
+        };
+        let window = Window {
+            id: handle.id().protocol_id(),
+            app_id: info.app_id.clone(),
+            title: info.title.clone(),
+            active: info
+                .state
+                .contains(&zcosmic_toplevel_handle_v1::State::Activated),
+        };
+        self.touch_time();
+        let (id, active, now) = (window.id, window.active, self.ui.state.now);
+        let changed = self.ui.state.window_changed(window);
+        if changed && active {
+            // It covers this surface.
+            self.drop_touch();
+        }
+        let has_picture = self
+            .ui
+            .state
+            .tasks
+            .find(id)
+            .is_some_and(|task| task.picture.is_some());
+        if self.ui.state.task_area().is_none() {
+            // Nobody sees the pictures. Turning the screen asks for them.
+        } else if changed && !active {
+            // What the window looks like now is what it looks like in the row. Going home comes first.
+            self.shots.want(id, now + Duration::from_millis(350));
+        } else if !has_picture && (changed || !active) {
+            // Once it had time to draw something.
+            self.shots.want(id, now + Duration::from_millis(2000));
+        }
+    }
+
+    /// Windows change their shape with the screen.
+    fn picture_all(&mut self) {
+        let due = Instant::now() + Duration::from_millis(900);
+        for task in &self.ui.state.tasks.all {
+            self.shots.want(task.id, due);
+        }
+    }
+
+    fn act_on_window(&self, window: u32, close: bool) {
+        let handle = self.toplevels.as_ref().and_then(|state| {
+            let mut all = state.toplevels();
+            all.find(|info| info.foreign_toplevel.id().protocol_id() == window)
+                .and_then(|info| info.cosmic_toplevel.clone())
+        });
+        let (Some(manager), Some(handle)) = (&self.manager, handle) else {
+            tracing::warn!("the compositor does not let this program control windows");
+            return;
+        };
+        if close {
+            manager.manager.close(&handle);
+        } else if let Some(seat) = &self.seat {
+            manager.manager.activate(&handle, seat);
+        }
+    }
+
     fn set_scale(&mut self, scale: f32) {
         if scale == self.ui.res.scale {
             return;
         }
         self.ui.res.set_scale(scale);
+        self.picture_all();
         if let Some(surfaces) = &mut self.surfaces {
             for surface in [&mut surfaces.home, &mut surfaces.sheet] {
                 if surface.is_configured() {
@@ -360,6 +446,9 @@ impl App {
             self.reload_at = None;
             self.ui.state.now = now;
             self.ui.state.reload_apps();
+            if let Some(watch) = &mut self.watch {
+                watch.refresh();
+            }
             self.ui.res.retry_icons();
             self.dirty = true;
             self.prepare_sheet = true;
@@ -376,6 +465,19 @@ impl App {
             self.waiting = None;
             self.dirty = false;
             self.frame(now);
+        }
+        let pictures = self.ui.state.task_area().is_some();
+        if pictures && !self.pictures {
+            self.picture_all();
+        } else if !pictures && self.pictures {
+            self.ui.state.tasks.forget_pictures();
+        }
+        self.pictures = pictures;
+        if pictures {
+            let toplevels = &self.toplevels;
+            self.shots.advance(now, &self.qh, |window| {
+                find_window(toplevels.as_ref()?, window)
+            });
         }
         self.run_effects();
         self.sync_keyboard();
@@ -471,6 +573,9 @@ impl App {
             frame,
             self.reload_at,
             self.ui.state.next_wake(),
+            self.shots
+                .next_wake()
+                .filter(|_| self.ui.state.task_area().is_some()),
         ]
         .into_iter()
         .flatten()
@@ -520,6 +625,8 @@ impl App {
                     );
                 }
                 Effect::Media(command) => _ = self.requests.send(Request::Media(command)),
+                Effect::Activate(window) => self.act_on_window(window, false),
+                Effect::Close(window) => self.act_on_window(window, true),
                 Effect::TextInput(wanted) => {
                     self.composing.wanted = wanted;
                     // Asking again shows a keyboard that was closed.
@@ -585,7 +692,21 @@ impl App {
     /// Every event changes the state at once. Drawing waits for the next frame.
     fn touch_time(&mut self) {
         self.ui.state.now = Instant::now();
+        self.ui.state.touched = self.ui.state.now;
         self.dirty = true;
+    }
+
+    /// The same for an event that carries its own time, in milliseconds since an unknown moment.
+    fn touch_time_at(&mut self, time: u32, down: bool) {
+        self.touch_time();
+        let now = self.ui.state.now;
+        match self.touch_clock {
+            Some((start, at)) if !down => {
+                let touched = at + Duration::from_millis(time.wrapping_sub(start).into());
+                self.ui.state.touched = touched.min(now);
+            }
+            _ => self.touch_clock = Some((time, now)),
+        }
     }
 
     fn host(&self, surface: &wl_surface::WlSurface) -> Option<Host> {
@@ -684,6 +805,12 @@ impl App {
         };
         state.key(key);
     }
+}
+
+fn find_window(state: &ToplevelInfoState, window: u32) -> Option<ExtForeignToplevelHandleV1> {
+    let mut all = state.toplevels().map(|info| &info.foreign_toplevel);
+    all.find(|handle| handle.id().protocol_id() == window)
+        .cloned()
 }
 
 /// Something to start once the compositor has issued a token for it.
@@ -905,14 +1032,14 @@ impl TouchHandler for App {
         _: &QueueHandle<Self>,
         _: &wl_touch::WlTouch,
         serial: u32,
-        _: u32,
+        time: u32,
         surface: wl_surface::WlSurface,
         id: i32,
         (x, y): (f64, f64),
     ) {
         self.serial = serial;
         if let Some(host) = self.host(&surface) {
-            self.touch_time();
+            self.touch_time_at(time, true);
             // Only the last finger counts. Those before it may be gone without a word.
             self.finger_host.clear();
             self.finger_host.push((id, host));
@@ -927,11 +1054,11 @@ impl TouchHandler for App {
         _: &QueueHandle<Self>,
         _: &wl_touch::WlTouch,
         serial: u32,
-        _: u32,
+        time: u32,
         id: i32,
     ) {
         self.serial = serial;
-        self.touch_time();
+        self.touch_time_at(time, false);
         self.finger_host.retain(|(finger, _)| *finger != id);
         self.ui.state.up(Some(id));
     }
@@ -941,13 +1068,13 @@ impl TouchHandler for App {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_touch::WlTouch,
-        _: u32,
+        time: u32,
         id: i32,
         (x, y): (f64, f64),
     ) {
         if let Some((_, host)) = self.finger_host.iter().find(|(finger, _)| *finger == id) {
             let host = *host;
-            self.touch_time();
+            self.touch_time_at(time, false);
             self.ui.state.moved(host, Some(id), x as f32, y as f32);
         }
     }
@@ -996,6 +1123,7 @@ impl PointerHandler for App {
             let hover = self.ui.state.hover.clone();
             let idle = self.ui.state.press.is_none();
             self.ui.state.now = Instant::now();
+            self.ui.state.touched = self.ui.state.now;
             match event.kind {
                 PointerEventKind::Enter { .. } => {
                     if let Some(pointer) = &self.pointer {
@@ -1026,7 +1154,7 @@ impl PointerHandler for App {
                         notches * 96.0
                     };
                     if delta != 0.0 {
-                        self.ui.state.wheel(host, x, delta);
+                        self.ui.state.wheel(host, x, y, delta);
                     }
                 }
             }
@@ -1107,37 +1235,105 @@ impl KeyboardHandler for App {
     }
 }
 
-impl ForeignToplevelListHandler for App {
-    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelList {
-        &mut self.toplevels
+impl ToplevelInfoHandler for App {
+    fn toplevel_info_state(&mut self) -> &mut ToplevelInfoState {
+        self.toplevels
+            .as_mut()
+            .expect("events without the protocol")
     }
 
     fn new_toplevel(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: ExtForeignToplevelHandleV1,
+        handle: &ExtForeignToplevelHandleV1,
     ) {
         self.touch_time();
         // It covers this surface.
         self.drop_touch();
         self.ui.state.window_opened();
+        self.window_changed(handle);
     }
 
     fn update_toplevel(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: ExtForeignToplevelHandleV1,
+        handle: &ExtForeignToplevelHandleV1,
     ) {
+        self.window_changed(handle);
     }
 
     fn toplevel_closed(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: ExtForeignToplevelHandleV1,
+        handle: &ExtForeignToplevelHandleV1,
     ) {
+        let id = handle.id().protocol_id();
+        self.touch_time();
+        self.shots.forget(id);
+        self.ui.state.tasks.closed(id, self.ui.state.now);
+    }
+}
+
+impl ToplevelManagerHandler for App {
+    fn toplevel_manager_state(&mut self) -> &mut ToplevelManagerState {
+        self.manager.as_mut().expect("events without the protocol")
+    }
+
+    fn capabilities(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: Vec<WEnum<ZcosmicToplelevelManagementCapabilitiesV1>>,
+    ) {
+    }
+}
+
+impl ScreencopyHandler for App {
+    fn screencopy_state(&mut self) -> &mut ScreencopyState {
+        self.shots.state()
+    }
+
+    fn init_done(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        session: &CaptureSession,
+        formats: &Formats,
+    ) {
+        self.shots.sized(session, formats, &self.shm, qh);
+    }
+
+    fn stopped(&mut self, _: &Connection, _: &QueueHandle<Self>, session: &CaptureSession) {
+        self.shots.stopped(session);
+    }
+
+    fn ready(&mut self, _: &Connection, _: &QueueHandle<Self>, frame: &CaptureFrame, _: Frame) {
+        let scale = self.ui.res.scale;
+        let Some(area) = self.ui.state.task_area() else {
+            return;
+        };
+        let size = |aspect: f32| {
+            let px = |length: f32| (length * scale).round() as u32;
+            (px(Tasks::width(aspect, area.height)), px(area.height))
+        };
+        if let Some((window, picture)) = self.shots.ready(frame, size, tasks::RADIUS * scale) {
+            self.touch_time();
+            self.ui.state.tasks.set_picture(window, picture);
+        }
+    }
+
+    fn failed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        frame: &CaptureFrame,
+        reason: WEnum<FailureReason>,
+    ) {
+        tracing::debug!("no picture of a window: {reason:?}");
+        self.shots.failed(frame, Instant::now());
     }
 }
 
@@ -1220,7 +1416,6 @@ delegate_noop!(App: ignore WpFractionalScaleManagerV1);
 delegate_noop!(App: ignore ZwpTextInputManagerV3);
 delegate_activation!(App, Start);
 delegate_compositor!(App);
-delegate_foreign_toplevel_list!(App);
 delegate_keyboard!(App);
 delegate_layer!(App);
 delegate_output!(App);
@@ -1229,3 +1424,6 @@ delegate_registry!(App);
 delegate_seat!(App);
 delegate_shm!(App);
 delegate_touch!(App);
+cosmic_client_toolkit::delegate_toplevel_info!(App);
+cosmic_client_toolkit::delegate_toplevel_manager!(App);
+cosmic_client_toolkit::delegate_screencopy!(App);

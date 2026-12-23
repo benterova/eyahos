@@ -7,6 +7,7 @@ use calloop::channel;
 use freedesktop_desktop_entry as fde;
 use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +68,7 @@ fn classify(
     path: &Path,
     downloads: Option<&Path>,
     config: Option<&Path>,
+    applications: &[PathBuf],
 ) -> Option<Change> {
     let written = matches!(
         kind,
@@ -95,14 +97,50 @@ fn classify(
             .is_some_and(|name| name.to_string_lossy().starts_with(".atomicwrite"));
         return (relevant && !temporary).then_some(Change::Settings);
     }
-    Some(Change::Applications)
+    // Something in a folder with applications, or such a folder itself that was missing before.
+    applications
+        .iter()
+        .any(|folder| path.starts_with(folder) || folder.starts_with(path))
+        .then_some(Change::Applications)
 }
 
-/// Runs until the returned value is dropped.
-pub fn start(changes: channel::Sender<Change>) -> Option<RecommendedWatcher> {
+/// Watches until it is dropped.
+pub struct Watch {
+    watcher: RecommendedWatcher,
+    applications: Vec<PathBuf>,
+    watched: HashSet<PathBuf>,
+}
+
+impl Watch {
+    fn add(&mut self, path: &Path, mode: RecursiveMode) {
+        if self.watched.contains(path) {
+            return;
+        }
+        match self.watcher.watch(path, mode) {
+            Ok(()) => _ = self.watched.insert(path.to_owned()),
+            Err(err) => tracing::warn!("cannot watch {}: {err}", path.display()),
+        }
+    }
+
+    /// Watches the folders with applications that exist by now. The first Flatpak, for example, creates one.
+    pub fn refresh(&mut self) {
+        for folder in self.applications.clone() {
+            if folder.is_dir() {
+                self.add(&folder, RecursiveMode::Recursive);
+            } else {
+                self.watched.remove(&folder);
+                let parent = folder.ancestors().skip(1).find(|path| path.is_dir());
+                if let Some(parent) = parent.filter(|path| path.parent().is_some()) {
+                    self.add(parent, RecursiveMode::NonRecursive);
+                }
+            }
+        }
+    }
+}
+
+pub fn start(changes: channel::Sender<Change>) -> Option<Watch> {
     let config = config_dir().map(|path| path.join("cosmic"));
     let downloads = downloads();
-    let applications = fde::default_paths().filter(|path| path.is_dir());
     let user_applications = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(home()?.join(".local/share")))
@@ -115,35 +153,43 @@ pub fn start(changes: channel::Sender<Change>) -> Option<RecommendedWatcher> {
         _ = std::fs::create_dir_all(path);
     }
 
+    let mut applications: Vec<_> = fde::default_paths().chain(user_applications).collect();
+    applications.sort();
+    applications.dedup();
+
+    let folders = applications.clone();
     let (downloads_, config_) = (downloads.clone(), config.clone());
     let handler = move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };
         // A rename has the old and the new path. The new one is the last.
         if let Some(path) = event.paths.last()
-            && let Some(change) =
-                classify(event.kind, path, downloads_.as_deref(), config_.as_deref())
+            && let Some(change) = classify(
+                event.kind,
+                path,
+                downloads_.as_deref(),
+                config_.as_deref(),
+                &folders,
+            )
         {
             _ = changes.send(change);
         }
     };
-    let mut watcher = notify::recommended_watcher(handler)
+    let watcher = notify::recommended_watcher(handler)
         .inspect_err(|err| tracing::error!("cannot watch files: {err}"))
         .ok()?;
-    let mut watch = |path: &Path, mode| {
-        if let Err(err) = watcher.watch(path, mode) {
-            tracing::warn!("cannot watch {}: {err}", path.display());
-        }
+    let mut watch = Watch {
+        watcher,
+        applications,
+        watched: HashSet::new(),
     };
-    for path in applications.chain(user_applications.filter(|path| path.is_dir())) {
-        watch(&path, RecursiveMode::Recursive);
-    }
+    watch.refresh();
     if let Some(path) = &downloads {
-        watch(path, RecursiveMode::NonRecursive);
+        watch.add(path, RecursiveMode::NonRecursive);
     }
     if let Some(path) = &config {
-        watch(path, RecursiveMode::Recursive);
+        watch.add(path, RecursiveMode::Recursive);
     }
-    Some(watcher)
+    Some(watch)
 }
 
 #[cfg(test)]
@@ -173,7 +219,18 @@ mod tests {
     fn only_relevant_settings_count() {
         let config = Some(Path::new("/c/cosmic"));
         let kind = EventKind::Modify(ModifyKind::Name(RenameMode::To));
-        let change = |path: &str| classify(kind, Path::new(path), None, config);
+        let folders = [
+            "/usr/share/applications",
+            "/var/lib/flatpak/exports/share/applications",
+        ]
+        .map(PathBuf::from);
+        let change = |path: &str| classify(kind, Path::new(path), None, config, &folders);
+        // A folder that did not exist before, and its neighbours.
+        assert_eq!(
+            change("/var/lib/flatpak/exports"),
+            Some(Change::Applications)
+        );
+        assert_eq!(change("/var/lib/flatpak/.changed"), None);
         assert_eq!(
             change("/c/cosmic/com.system76.CosmicTheme.Dark/v2/accent"),
             Some(Change::Settings)
@@ -192,7 +249,8 @@ mod tests {
                 read,
                 Path::new("/usr/share/applications/a.desktop"),
                 None,
-                config
+                config,
+                &folders
             ),
             None
         );

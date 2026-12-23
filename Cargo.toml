@@ -12,6 +12,7 @@ description = "Home screen for COSMIC on touch tablets"
 [dependencies]
 calloop = "0.14"
 calloop-wayland-source = "0.4"
+cosmic-client-toolkit = { git = "https://github.com/pop-os/cosmic-protocols", rev = "815b2c5df84a4a82eb8fb505343f8ebde6aefc38" }
 cosmic-config = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = ["macro"] }
 cosmic-launch = { git = "https://github.com/pop-os/libcosmic", features = ["systemd", "tokio"] }
 cosmic-text = "0.19"
@@ -39,4 +40,5 @@ zbus = { version = "6.2.1", default-features = false, features = ["tokio"] }
 [profile.release]
 opt-level = 3
 panic = "abort"
+codegen-units = 1
 lto = "thin"

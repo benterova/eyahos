@@ -10,18 +10,16 @@ use crate::icons::{Source, Symbol};
 use crate::paint::{Align, Painter, Resources, style};
 use crate::scrub::{BULGE, Strip};
 use crate::services::{Media, MediaCommand};
+use crate::tasks::{LABEL, RADIUS};
 use crate::ui::{
-    CELL, CardKind, Focus, GRID_TOP, Host, Layout, MenuAction, ROW, ROW_SWIPE, STRIP_ZONE, State,
-    Target,
+    CELL, CardKind, Focus, GRID_TOP, Host, Layout, MenuAction, RAISED, ROW, ROW_SWIPE, STRIP_ZONE,
+    State, Target,
 };
 
-const ICON: f32 = 42.0;
-/// From the left end of a row to its text.
-const ROW_TEXT: f32 = ICON + 20.0;
 /// The highlight of a row is this much wider on both sides.
 const ROW_PAD: f32 = 12.0;
-const MENU_WIDTH: f32 = 296.0;
-const MENU_ROW: f32 = 54.0;
+const MENU_WIDTH: f32 = 264.0;
+const MENU_ROW: f32 = 48.0;
 
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -94,6 +92,9 @@ pub fn home(state: &mut State, res: &mut Resources) -> Scene {
     } else {
         1.0
     };
+    if state.task_area().is_some() {
+        tasks_row(state, p, &layout, 1.0 - 0.55 * menu_open);
+    }
     if clock > 0.0 {
         clock_column(state, p, &layout, clock * (1.0 - 0.55 * menu_open));
     }
@@ -137,15 +138,20 @@ fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32)
     let minute = format!("{:02}", now.minute());
 
     // Two lines of large digits. Their left edges are aligned by what is visible of them.
-    let digits = if layout.portrait {
-        (height * 0.125).clamp(60.0, 168.0)
+    // Below them are the date and the battery. In landscape all of it is as high as the favourites, or above what
+    // else there is.
+    const LINES: f32 = 82.0;
+    const DIGITS: f32 = 2.15;
+    let (top, digits) = if layout.portrait {
+        (60.0, (height * 0.125).clamp(60.0, 168.0))
     } else {
-        (height * 0.232).clamp(60.0, 190.0)
-    };
-    let top = if layout.portrait {
-        60.0
-    } else {
-        (height * 0.085).max(24.0)
+        let end = cards_end(state) - cards_height(state);
+        let digits = (height * 0.232)
+            .min((end - 24.0 - LINES) / DIGITS)
+            .clamp(56.0, 190.0);
+        let block = digits * DIGITS + LINES;
+        let top = height / 2.0 - RAISED - block / 2.0;
+        (top.min(end - block).max(20.0), digits)
     };
     let gap = digits * 0.15;
     let mut y = top;
@@ -225,13 +231,130 @@ fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32)
     p.alpha = 1.0;
 }
 
+/// Height of all cards about files, applications and media.
+fn cards_height(state: &State) -> f32 {
+    let media = state.config.show_media && state.media.is_some();
+    state.cards.len() as f32 * 68.0 + if media { 92.0 } else { 0.0 }
+}
+
+/// Where the cards end in landscape: at the bottom, or above the open windows.
+fn cards_end(state: &State) -> f32 {
+    let end = state.size.1 - 52.0;
+    let area = &state.tasks.area;
+    let above = area.top - LABEL - 14.0;
+    if state.task_area().is_none() {
+        return end;
+    }
+    end + (above - end) * state.tasks.shown.pos.clamp(0.0, 1.0)
+}
+
+/// The open windows. A tap returns to one, pulling one up closes it.
+fn tasks_row(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32) {
+    let theme = p.res.theme.clone();
+    let area = state.tasks.area;
+    let place = [
+        area.left,
+        -200.0,
+        state.size.0 - area.left,
+        state.size.1 + 400.0,
+    ];
+    let place = if layout.left {
+        place
+    } else {
+        [0.0, place[1], area.right + 24.0, place[3]]
+    };
+    p.clipped(place, |p| {
+        for task in &state.tasks.all {
+            let (x, width) = state.tasks.span(task);
+            if x > state.size.0 || x + width < 0.0 {
+                continue;
+            }
+            // Cards fade where the favourites begin.
+            let over = if layout.left {
+                area.left - x
+            } else {
+                x + width - area.right
+            };
+            let fade = 1.0 - (over / (width * 0.7)).clamp(0.0, 1.0);
+            p.alpha = alpha * fade * state.tasks.opacity(task);
+            if p.alpha <= 0.0 {
+                continue;
+            }
+            p.shift.1 = task.lift.pos;
+            let target = Target::Task(task.id);
+            let pressed = state.pressed(Host::Home, &target);
+            let zoom = if pressed { 0.97 } else { 1.0 };
+            if let Some(picture) = &task.picture {
+                p.card(picture, x, area.top, zoom);
+            } else {
+                p.fill(
+                    x,
+                    area.top,
+                    width,
+                    area.height,
+                    RADIUS,
+                    theme.shade.fade(0.7),
+                );
+                p.fill(
+                    x,
+                    area.top,
+                    width,
+                    area.height,
+                    RADIUS,
+                    theme.text.fade(0.10),
+                );
+                if let Some(app) = &task.app {
+                    let middle = area.top + area.height / 2.0;
+                    p.app_icon(app, x + width / 2.0, middle, 56.0, zoom);
+                }
+            }
+            let glow = state.glow(Host::Home, &target);
+            p.fill(
+                x,
+                area.top,
+                width,
+                area.height,
+                RADIUS,
+                theme.text.fade(glow * 0.5),
+            );
+
+            // Icon and name are centred above the card.
+            let line = area.top - LABEL / 2.0 - 2.0;
+            let room = width - 44.0;
+            let run = p.res.fonts.run(
+                task.name(),
+                15.0 * p.res.scale,
+                500,
+                Some(room * p.res.scale),
+            );
+            let wide = run.width / p.res.scale;
+            let icon = if task.app.is_some() { 28.0 } else { 0.0 };
+            let left = x + (width - wide - icon) / 2.0;
+            if let Some(app) = &task.app {
+                p.app_icon(app, left + 10.0, line, 20.0, 1.0);
+            }
+            let name = style(15.0, 500, theme.text);
+            p.text(
+                task.name(),
+                left + icon,
+                line,
+                name,
+                Align::Left,
+                Some(room),
+            );
+            p.hit(x, area.top - LABEL, width, area.height + LABEL, target);
+        }
+    });
+    p.shift.1 = 0.0;
+    p.alpha = 1.0;
+}
+
 /// What is relevant now: files, new applications and media, from the bottom up.
 fn cards(state: &State, p: &mut Painter<'_>, layout: &Layout, top: f32) {
     let theme = p.res.theme.clone();
     let (x, width) = layout.column;
     let media = state.media.as_ref().filter(|_| state.config.show_media);
-    let count = state.cards.len() as f32;
-    let needed = count * 68.0 + if media.is_some() { 92.0 } else { 0.0 };
+    let needed = cards_height(state);
     let mut y = if layout.portrait {
         let free = state.favorites_place().0 - top - needed;
         if free < -4.0 && media.is_none() {
@@ -239,12 +362,12 @@ fn cards(state: &State, p: &mut Painter<'_>, layout: &Layout, top: f32) {
         }
         top + (free / 2.0).clamp(0.0, 36.0)
     } else {
-        (state.size.1 - 52.0 - needed).max(top)
+        (cards_end(state) - needed).max(top)
     };
     let bottom = if layout.portrait {
         state.favorites_place().0
     } else {
-        state.size.1
+        cards_end(state) + 8.0
     };
 
     for (i, card) in state.cards.iter().enumerate() {
@@ -475,6 +598,7 @@ fn row(state: &State, p: &mut Painter<'_>, rows: (f32, f32), row: &Row<'_>) {
     let theme = p.res.theme.clone();
     let (x, right) = rows;
     let middle = row.y + row.height / 2.0;
+    let icon = (row.height * 0.68).round();
     let pull = state.pull(&row.target);
     let launching = state
         .launching
@@ -524,9 +648,9 @@ fn row(state: &State, p: &mut Painter<'_>, rows: (f32, f32), row: &Row<'_>) {
     } else {
         zoom
     };
-    p.app_icon(row.app, x + ICON / 2.0, middle, ICON, zoom);
+    p.app_icon(row.app, x + icon / 2.0, middle, icon, zoom);
 
-    let text = x + ROW_TEXT;
+    let text = x + icon + 20.0;
     let mut end = right;
     let media = state.media_of(row.app);
     let mut notices = state.notices_of(row.app);
@@ -579,13 +703,13 @@ fn row(state: &State, p: &mut Painter<'_>, rows: (f32, f32), row: &Row<'_>) {
         end -= badge + 12.0;
     }
     let room = Some((if state.editing { right - 100.0 } else { end }) - text);
-    let name = style(25.0, 500, theme.text);
+    let name = style((row.height * 0.4).round(), 500, theme.text);
     if let Some(detail) = detail {
         p.text(
             &row.app.name,
             text,
             middle - 11.0,
-            style(22.0, 500, theme.text),
+            style((row.height * 0.35).round(), 500, theme.text),
             Align::Left,
             room,
         );
@@ -840,16 +964,22 @@ fn menu(state: &State, p: &mut Painter<'_>, host: Host, size: (f32, f32)) {
     };
     let theme = p.res.theme.clone();
     let open = menu.open.pos;
-    let has_title = !menu.title.is_empty();
+    // The application is next to it and does not have to be named again.
+    let has_title = !menu.title.is_empty() && (menu.app.is_none() || menu.rename.is_some());
     let header = if has_title { 62.0 } else { 8.0 };
     let field = if menu.rename.is_some() { 64.0 } else { 0.0 };
     let height = header + field + menu.items.len() as f32 * MENU_ROW + 10.0;
-    let (x, y, from) = place_menu(menu.anchor, height, size);
+    let (x, y, from) = place_menu(menu.anchor, height, size, state.layout().left);
 
     p.hit(0.0, 0.0, size.0, size.1, Target::Outside);
     // It comes out of the row it belongs to.
-    p.shift = (from * 26.0 * (1.0 - open), 0.0);
-    p.alpha = open.clamp(0.0, 1.0);
+    let pull =
+        state.pulled.as_ref().map_or(
+            0.0,
+            |(_, pull)| if pull.pos * from < 0.0 { pull.pos } else { 0.0 },
+        );
+    p.shift = (from * 26.0 * (1.0 - open) + pull, 0.0);
+    p.alpha = open.clamp(0.0, 1.0).powf(1.5);
     p.fill(x, y, MENU_WIDTH, height, 24.0, theme.card);
     p.hit(x, y, MENU_WIDTH, height, Target::MenuBody);
     if has_title {
@@ -909,14 +1039,14 @@ fn menu(state: &State, p: &mut Painter<'_>, host: Host, size: (f32, f32)) {
             1.0
         };
         let color = theme.on_card.fade(usable);
-        p.symbol(item.symbol, x + 38.0, middle, 23.0, color.fade(0.85));
+        p.symbol(item.symbol, x + 34.0, middle, 21.0, color.fade(0.85));
         let end = if item.on.is_some() { 76.0 } else { 20.0 };
-        let room = Some(MENU_WIDTH - 66.0 - end);
+        let room = Some(MENU_WIDTH - 60.0 - end);
         p.text(
             &item.label,
-            x + 66.0,
+            x + 60.0,
             middle,
-            style(18.0, 500, color),
+            style(17.0, 500, color),
             Align::Left,
             room,
         );
@@ -938,14 +1068,23 @@ fn menu(state: &State, p: &mut Painter<'_>, host: Host, size: (f32, f32)) {
     p.alpha = 1.0;
 }
 
-/// Finds a place next to the row, on the side with more room. Also returns the direction it comes from.
-fn place_menu(anchor: [f32; 4], height: f32, size: (f32, f32)) -> (f32, f32, f32) {
+/// Finds a place next to the row or the finger, on the side with room. Also returns the direction it comes from.
+fn place_menu(
+    anchor: [f32; 4],
+    height: f32,
+    size: (f32, f32),
+    left_handed: bool,
+) -> (f32, f32, f32) {
     let [x, y, w, h] = anchor;
-    let y_beside = (y + h / 2.0 - 34.0).min(size.1 - height - 36.0).max(12.0);
+    let y_beside = (y + h / 2.0 - 8.0 - MENU_ROW / 2.0)
+        .min(size.1 - height - 36.0)
+        .max(12.0);
     let (left, right) = (x - MENU_WIDTH - 14.0, x + w + 14.0);
-    if left >= 16.0 {
+    let fits_right = right + MENU_WIDTH <= size.0 - 16.0;
+    // Not below the hand.
+    if left >= 16.0 && !(left_handed && fits_right) {
         (left, y_beside, 1.0)
-    } else if right + MENU_WIDTH <= size.0 - 16.0 {
+    } else if fits_right {
         (right, y_beside, -1.0)
     } else {
         // No room beside it: below, or above.
@@ -1234,26 +1373,27 @@ mod tests {
 
     #[test]
     fn menus_stay_on_the_screen() {
+        // Rows, and places of a finger.
+        let finger = |x: f32, y: f32| [x - 26.0, y - 26.0, 52.0, 52.0];
         for size in [(1280.0, 760.0), (800.0, 1240.0)] {
             for anchor in [
-                [816.0, 100.0, 380.0, 62.0],
-                [60.0, 1100.0_f32.min(size.1 - 70.0), 650.0, 62.0],
-                [700.0, 20.0, 0.0, 0.0],
-                [10.0, size.1 - 10.0, 0.0, 0.0],
+                [size.0 - 460.0, 100.0, 380.0, 62.0],
+                [60.0, 700.0, 650.0, 62.0],
+                finger(size.0 - 5.0, 20.0),
+                finger(10.0, size.1 - 10.0),
+                finger(size.0 / 2.0, size.1 / 2.0),
+                finger(size.0 - 300.0, size.1 - 100.0),
             ] {
-                if anchor[0] + anchor[2] > size.0 {
-                    continue;
+                for left_handed in [false, true] {
+                    let height = 62.0 + 8.0 * MENU_ROW + 10.0;
+                    let (x, y, _) = place_menu(anchor, height, size, left_handed);
+                    let place = format!("{anchor:?} {size:?}: {x}, {y}");
+                    assert!(x >= 0.0 && x + MENU_WIDTH <= size.0, "{place}");
+                    assert!(y >= 0.0 && y + height <= size.1, "{place}");
+                    let beside = x + MENU_WIDTH <= anchor[0] || x >= anchor[0] + anchor[2];
+                    let apart = y + height <= anchor[1] || y >= anchor[1] + anchor[3];
+                    assert!(beside || apart, "{place}");
                 }
-                let height = 62.0 + 7.0 * MENU_ROW + 10.0;
-                let (x, y, _) = place_menu(anchor, height, size);
-                assert!(
-                    x >= 0.0 && x + MENU_WIDTH <= size.0,
-                    "{anchor:?} {size:?}: x = {x}"
-                );
-                assert!(
-                    y >= 0.0 && y + height <= size.1,
-                    "{anchor:?} {size:?}: y = {y}"
-                );
             }
         }
     }

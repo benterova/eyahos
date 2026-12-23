@@ -39,6 +39,9 @@ add = Add to home
 downloaded = Download finished
 storage = Storage connected
 
+new-window = New window
+close = Close
+close-all = Close all
 pin = Add to home
 unpin = Remove from home
 home-full = Home is full
@@ -52,5 +55,6 @@ edit-home = Edit home
 wallpaper = Wallpaper
 settings = Home settings
 left-handed = Left-handed
-show-notifications = Unread notifications
+show-notifications = Notifications
 show-media = Now playing
+show-windows = Open apps
