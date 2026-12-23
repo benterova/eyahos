@@ -21,6 +21,20 @@ pub fn gpu_floor(mhz: Option<u64>) {
     }
 }
 
+/// The clock of the graphics processor at this moment, in MHz.
+pub fn gpu_clock() -> Option<f64> {
+    Some(std::fs::read_to_string(format!("{GPU}/cur_freq")).ok()?.trim().parse::<f64>().ok()? / 1e6)
+}
+
+/// How the kernel chooses the depth of sleep of an idle core. Its default "menu" often sleeps so deep between two pictures
+/// that the next one is late: waking up takes about 2 ms.
+pub fn idle_governor(name: &str) {
+    const D: &str = "/sys/devices/system/cpu/cpuidle";
+    if std::fs::read_to_string(format!("{D}/available_governors")).is_ok_and(|a| a.split_whitespace().any(|g| g == name)) {
+        write(Path::new(D), "current_governor", name)
+    }
+}
+
 /// The groups above the applications. A clamp or a memory protection only counts up to the value of every group above.
 fn parents(uid: u32) -> Vec<PathBuf> {
     let app = apps::app_slice(uid);
@@ -79,9 +93,11 @@ pub fn reclaim(dir: &Path, percent: u64) {
 /// Back to the kernel's defaults everywhere. Also runs after a crash, from the service file.
 pub fn reset(uid: u32) {
     gpu_floor(None);
+    idle_governor("menu");
+    crate::screen::restore(uid);
     let app = apps::app_slice(uid);
     let sessions = app.ancestors().nth(2).map(apps::children).unwrap_or_default();
-    let leaves = apps::children(&app).into_iter().chain(apps::leaves(uid)).chain(sessions.into_iter().filter(|p| p.extension().is_some_and(|e| e == "scope")));
+    let leaves = apps::children(&app).into_iter().chain(apps::leaves(uid)).chain([apps::session_slice(uid)]).chain(sessions.into_iter().filter(|p| p.extension().is_some_and(|e| e == "scope")));
     for p in parents(uid) {
         write(&p, "cpu.uclamp.min", "0.00");
         write(&p, "memory.low", 0);

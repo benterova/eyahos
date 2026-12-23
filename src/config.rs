@@ -17,6 +17,14 @@ pub struct Config {
     pub boost_wake_latency: i32,
     /// Lowest clock of the graphics processor in MHz while boosted. 0 leaves it alone.
     pub boost_gpu_mhz: u64,
+    /// The kernel's rule for how deep an idle core may sleep, for as long as this program runs. Empty leaves it alone.
+    pub idle_governor: String,
+    /// Observes steady animations and gives them just enough speed.
+    pub adapt: bool,
+    /// Refresh rate of the screen in Hz while a video with sound plays that fits it. 0 never changes it.
+    pub video_refresh: u32,
+    /// Below this charge the Automatic mode works like Saver, as long as nothing charges.
+    pub saver_below: u64,
     /// Memory in MB that is swapped out only when nothing else is left.
     pub shell_memory_low: u64,
     pub top_memory_low: u64,
@@ -32,7 +40,7 @@ impl Config {
     pub fn load() -> Self {
         let mut c = Config {
             uid: 1000, shell_weight: 1000, top_weight: 800, hidden_weight: 10, hidden_clamp: 40, base_shell: 0, boost_shell: 30, boost_top: 60,
-            boost_touch_ms: 800, boost_start_ms: 3000, boost_wake_latency: 100, boost_gpu_mhz: 0, shell_memory_low: 200, top_memory_low: 800,
+            boost_touch_ms: 800, boost_start_ms: 3000, boost_wake_latency: 100, boost_gpu_mhz: 0, idle_governor: "teo".into(), adapt: true, video_refresh: 0, saver_below: 15, shell_memory_low: 200, top_memory_low: 800,
             reclaim_after: 0, reclaim_percent: 50, reclaim_below: 900, freeze: vec![],
         };
         let text = std::fs::read_to_string(std::env::var("FOREGROUND_CONF").as_deref().unwrap_or("/etc/foreground.conf")).unwrap_or_default();
@@ -43,6 +51,10 @@ impl Config {
             };
             if k == "freeze" {
                 c.freeze = v.split_whitespace().map(str::to_string).collect();
+                continue;
+            }
+            if k == "idle_governor" {
+                c.idle_governor = v.to_string();
                 continue;
             }
             let Ok(n) = v.parse::<u64>() else {
@@ -63,6 +75,9 @@ impl Config {
                 "boost_start_ms" => c.boost_start_ms = n,
                 "boost_wake_latency" => c.boost_wake_latency = n as i32,
                 "boost_gpu_mhz" => c.boost_gpu_mhz = n,
+                "adapt" => c.adapt = n != 0,
+                "video_refresh" => c.video_refresh = n.min(240) as u32,
+                "saver_below" => c.saver_below = pct,
                 "shell_memory_low" => c.shell_memory_low = n,
                 "top_memory_low" => c.top_memory_low = n,
                 "reclaim_after" => c.reclaim_after = n,

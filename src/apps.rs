@@ -20,6 +20,11 @@ pub fn app_slice(uid: u32) -> PathBuf {
     format!("{ROOT}/user.slice/user-{uid}.slice/user@{uid}.service/app.slice").into()
 }
 
+/// Where the launcher, the application library and the overview run once they were used.
+pub fn session_slice(uid: u32) -> PathBuf {
+    app_slice(uid).with_file_name("session.slice")
+}
+
 pub fn children(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect()
 }
@@ -196,9 +201,10 @@ pub fn shell_group(uid: u32) -> Option<PathBuf> {
     Some(Path::new(ROOT).join(cg.lines().find_map(|l| l.strip_prefix("0::/"))?.trim()))
 }
 
-/// Parts of the desktop that run next to the applications: home screen, keyboard, launcher, overview.
+/// Parts of the desktop that run next to the applications: home screen, keyboard, and in session.slice the launcher, the
+/// overview, the sound system and the message bus. That slice counts as one: systemd does not divide the processor inside it.
 pub fn shell_helpers(uid: u32) -> Vec<PathBuf> {
-    children(&app_slice(uid)).into_iter().filter(|p| unit(p).starts_with("cosmic-")).collect()
+    children(&app_slice(uid)).into_iter().filter(|p| unit(p).starts_with("cosmic-")).chain([session_slice(uid)]).collect()
 }
 
 #[cfg(test)]

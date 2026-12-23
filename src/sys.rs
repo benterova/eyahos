@@ -19,11 +19,11 @@ pub fn signals() -> File {
     }
 }
 
-pub fn poll<const N: usize>(fds: &[RawFd; N], timeout: Option<Duration>) -> [bool; N] {
-    let mut p = fds.map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+pub fn poll(fds: &[RawFd], timeout: Option<Duration>) -> Vec<bool> {
+    let mut p: Vec<_> = fds.iter().map(|fd| libc::pollfd { fd: *fd, events: libc::POLLIN, revents: 0 }).collect();
     let ms = timeout.map_or(-1, |t| if t.is_zero() { 0 } else { t.as_millis().min(3_600_000) as i32 + 1 });
-    let n = unsafe { libc::poll(p.as_mut_ptr(), N as _, ms) };
-    p.map(|p| n > 0 && p.revents != 0)
+    let n = unsafe { libc::poll(p.as_mut_ptr(), p.len() as _, ms) };
+    p.iter().map(|p| n > 0 && p.revents != 0).collect()
 }
 
 pub fn drain(fd: RawFd) {

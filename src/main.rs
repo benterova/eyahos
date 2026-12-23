@@ -1,12 +1,19 @@
 //! foregroundd: gives the application in front priority, the way Android's top-app and background groups do.
 //!
-//! It waits for four things and does nothing in between: window changes from the compositor, the finger touching or
-//! leaving the screen, new application groups, and sound streams starting or stopping. Priorities are written to the
+//! It waits for events and does nothing in between: window changes from the compositor, the finger touching or leaving the
+//! screen, new application groups, sound streams starting or stopping, and the desktop drawing. While something moves on
+//! the screen, `engine` counts the pictures and gives as much speed as they need. Priorities are written to the
 //! control groups that systemd makes for each application. `foregroundd --reset` puts the kernel's defaults back.
 mod apps;
 mod audio;
 mod cg;
 mod config;
+mod control;
+mod ctl;
+mod engine;
+mod screen;
+mod sense;
+mod store;
 mod sys;
 mod wl;
 
@@ -37,11 +44,9 @@ struct Applied {
 
 struct Daemon {
     cfg: Config,
+    engine: engine::Engine,
     groups: Vec<Group>,
     applied: HashMap<PathBuf, Applied>,
-    /// The compositor with the panel, and the other parts of the desktop.
-    shell: Option<PathBuf>,
-    helpers: Vec<PathBuf>,
     known: HashSet<PathBuf>,
     sounding: Vec<audio::Stream>,
     /// Streams that ended a moment ago: a call can be silent for some seconds.
@@ -49,13 +54,9 @@ struct Daemon {
     faded_until: Option<Instant>,
     /// Applications that had a window. Only they can become hidden.
     seen: HashSet<PathBuf>,
-    touching: bool,
-    boost_until: Option<Instant>,
-    boosted: bool,
     /// Applications that were started and have no window yet, with the time to stop waiting for one.
     starting: HashMap<PathBuf, Instant>,
     stale: bool,
-    qos: Option<std::fs::File>,
     verbose: bool,
 }
 
@@ -63,17 +64,20 @@ impl Daemon {
     /// Groups are scanned again only when a window or an application group came or went.
     fn rescan(&mut self) {
         self.groups = apps::scan(self.cfg.uid);
-        self.shell = apps::shell_group(self.cfg.uid);
-        if let Some(s) = &self.shell {
+        let shell = apps::shell_group(self.cfg.uid);
+        if let Some(s) = &shell {
             cg::write(s, "cpu.weight", self.cfg.shell_weight);
             cg::write(s, "memory.low", self.cfg.shell_memory_low << 20);
-            cg::write(s, "cpu.uclamp.min", if self.boosted { self.cfg.boost_shell } else { self.cfg.base_shell });
+            cg::write(s, "cpu.uclamp.min", self.engine.help.shell.max(self.cfg.base_shell));
         }
-        self.helpers = apps::shell_helpers(self.cfg.uid);
-        for p in &self.helpers {
-            cg::write(p, "cpu.weight", self.cfg.shell_weight);
-            cg::write(p, "cpu.uclamp.min", if self.boosted { self.cfg.boost_top } else { 0 });
+        self.engine.shell = shell;
+        let helpers = apps::shell_helpers(self.cfg.uid);
+        for p in &helpers {
+            // session.slice also holds services that have nothing to do with the screen, so it gets less.
+            cg::write(p, "cpu.weight", if p.ends_with("session.slice") { self.cfg.shell_weight.min(400) } else { self.cfg.shell_weight });
+            cg::write(p, "cpu.uclamp.min", self.engine.help.helpers);
         }
+        self.engine.helpers = helpers;
         let paths: HashSet<_> = self.groups.iter().flat_map(|g| g.paths.iter().cloned()).collect();
         self.applied.retain(|p, _| paths.contains(p));
         self.starting.retain(|p, _| paths.contains(p));
@@ -120,6 +124,10 @@ impl Daemon {
                 wanted.extend(g.paths.iter().filter(|p| self.seen.contains(*p)).map(|p| (p.clone(), Class::Perceptible)));
             }
         }
+        let front = windows.iter().find(|w| w.activated);
+        self.engine.front = front.map_or("desktop".to_string(), |w| store::clean(&w.app_id));
+        self.engine.front_sound = !(self.sounding.is_empty() && self.faded.is_empty()) && front.is_some_and(|w| apps::find(&self.groups, &w.app_id).iter().any(|i| sound.contains(i)));
+        self.engine.context();
         // One application can have several windows: the most important one counts.
         let mut best: HashMap<PathBuf, Class> = HashMap::new();
         for (p, c) in wanted {
@@ -152,26 +160,17 @@ impl Daemon {
         cg::write(p, "cpu.weight", weight);
         cg::write(p, "memory.low", low << 20);
         cg::write(p, "cpu.uclamp.max", max);
-        cg::write(p, "cpu.uclamp.min", if c == Class::Top && self.boosted { k.boost_top } else { 0 });
+        cg::write(p, "cpu.uclamp.min", if c == Class::Top { self.engine.help.top } else { 0 });
         cg::oom_hint(p, c == Class::Top);
     }
 
-    fn set_boost(&mut self, on: bool) {
-        if on == self.boosted {
-            return;
+    /// Puts what the engine wants into force.
+    fn apply_help(&mut self) {
+        if self.engine.apply() {
+            for (p, _) in self.applied.iter().filter(|(_, a)| a.class == Class::Top) {
+                cg::write(p, "cpu.uclamp.min", self.engine.help.top)
+            }
         }
-        self.boosted = on;
-        if let Some(s) = &self.shell {
-            cg::write(s, "cpu.uclamp.min", if on { self.cfg.boost_shell } else { self.cfg.base_shell })
-        }
-        let top = self.applied.iter().filter(|(_, a)| a.class == Class::Top).map(|(p, _)| p);
-        for p in top.chain(&self.helpers) {
-            cg::write(p, "cpu.uclamp.min", if on { self.cfg.boost_top } else { 0 })
-        }
-        if self.cfg.boost_gpu_mhz > 0 {
-            cg::gpu_floor(on.then_some(self.cfg.boost_gpu_mhz))
-        }
-        self.qos = if on && self.cfg.boost_wake_latency > 0 { sys::latency_request(self.cfg.boost_wake_latency) } else { None };
     }
 
     /// Finds applications that have just been started and gives them priority before their window is there.
@@ -188,33 +187,20 @@ impl Daemon {
             return;
         }
         cg::enable_cpu(self.cfg.uid);
-        self.boost_for(self.cfg.boost_start_ms);
+        self.engine.boost(self.cfg.boost_start_ms, true);
+        self.apply_help();
         for p in new {
             self.apply(&p, Class::Top);
             self.applied.insert(p, Applied { class: Class::Top, since: Instant::now(), reclaimed: false });
         }
     }
 
-    fn boost_for(&mut self, ms: u64) {
-        let t = Instant::now() + Duration::from_millis(ms);
-        if self.boost_until.is_none_or(|b| b < t) {
-            self.boost_until = Some(t)
-        }
-        self.set_boost(true);
-    }
-
     /// Does what is due and returns the time until the next thing to do, if there is any.
     fn timers(&mut self) -> Option<Duration> {
         let now = Instant::now();
         let mut next: Vec<Instant> = vec![];
-        if !self.touching && let Some(t) = self.boost_until {
-            if t <= now {
-                self.boost_until = None;
-                self.set_boost(false);
-            } else {
-                next.push(t)
-            }
-        }
+        next.extend(self.engine.timers(now));
+        self.apply_help();
         if let Some(t) = self.faded_until {
             if t <= now {
                 self.faded_until = None;
@@ -229,7 +215,7 @@ impl Daemon {
         self.stale |= n != self.starting.len();
         next.extend(self.starting.values());
         // Not while the finger is on the screen; the end of the boost comes back here.
-        if !self.boosted && (self.cfg.reclaim_after > 0 || !self.cfg.freeze.is_empty()) {
+        if !self.engine.boosted() && (self.cfg.reclaim_after > 0 || !self.cfg.freeze.is_empty()) {
             let low = self.cfg.reclaim_after > 0 && sys::mem_available_mb() < self.cfg.reclaim_below;
             let after = Duration::from_secs(self.cfg.reclaim_after.max(10));
             for (p, a) in self.applied.iter_mut().filter(|(_, a)| a.class == Class::Hidden && !a.reclaimed) {
@@ -263,6 +249,9 @@ fn main() {
     if arg == "--reset" {
         return cg::reset(cfg.uid);
     }
+    if arg == "ctl" {
+        return ctl::client(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
     let sig = sys::signals();
     cg::prepare(&cfg);
     let app_dir = apps::app_slice(cfg.uid);
@@ -271,9 +260,10 @@ fn main() {
     let audio_fd = audio::spawn(cfg.uid, tx);
     let ino = sys::Inotify::new();
     let runtime = PathBuf::from(format!("/run/user/{}", cfg.uid));
+    let control = ctl::listen();
+    let engine = engine::Engine::new(Config::load(), arg == "-v");
     let mut d = Daemon {
-        cfg, groups: vec![], applied: HashMap::new(), shell: None, helpers: vec![], known: HashSet::new(), sounding: vec![], faded: vec![], faded_until: None, seen: HashSet::new(), touching: false, boost_until: None,
-        boosted: false, starting: HashMap::new(), stale: true, qos: None, verbose: arg == "-v",
+        cfg, engine, groups: vec![], applied: HashMap::new(), known: HashSet::new(), sounding: vec![], faded: vec![], faded_until: None, seen: HashSet::new(), starting: HashMap::new(), stale: true, verbose: arg == "-v",
     };
     cg::enable_cpu(d.cfg.uid);
     d.known = apps::leaves(d.cfg.uid).into_iter().collect();
@@ -283,10 +273,15 @@ fn main() {
     loop {
         ino.watch(&app_dir);
         apps::slices(d.cfg.uid).iter().for_each(|s| ino.watch(s));
+        ino.watch(&apps::session_slice(d.cfg.uid));
         ino.watch(&runtime);
         if retry.is_some_and(|r| r <= Instant::now()) {
             wl = wl::Client::connect(d.cfg.uid);
             d.stale = true;
+            d.engine.desktop(wl.as_ref().map(|w| w.pid));
+            if let Some(w) = &wl {
+                d.engine.display = w.display.clone()
+            }
             tries += 1;
             // Try for a while after the desktop ended, then wait until it makes a new socket.
             retry = (wl.is_none() && tries < 30).then(|| Instant::now() + Duration::from_secs(2));
@@ -295,10 +290,12 @@ fn main() {
             if !w.dispatch() {
                 // The desktop ended. Nothing is in front until it is back.
                 wl = None;
+                d.engine.desktop(None);
                 tries = 0;
                 retry = Some(Instant::now() + Duration::from_secs(1));
                 continue;
             }
+            d.engine.screen = w.mode().or(d.engine.screen);
             let (changed, list) = (w.take_changed(), w.take_list_changed());
             if changed || d.stale {
                 if list || d.stale {
@@ -315,7 +312,8 @@ fn main() {
             let r = r.saturating_duration_since(Instant::now());
             timeout = Some(timeout.map_or(r, |t| t.min(r)));
         }
-        let fds = [sig.as_raw_fd(), ino.fd(), audio_fd.as_raw_fd(), touch.as_ref().map_or(-1, |t| t.fd()), wl.as_ref().map_or(-1, |w| w.fd())];
+        let mut fds = vec![sig.as_raw_fd(), ino.fd(), audio_fd.as_raw_fd(), touch.as_ref().map_or(-1, |t| t.fd()), wl.as_ref().map_or(-1, |w| w.fd()), control.as_ref().map_or(-1, |c| c.as_raw_fd())];
+        fds.extend(d.engine.activity.fds());
         let ready = sys::poll(&fds, timeout);
         if ready[0] {
             break;
@@ -350,12 +348,21 @@ fn main() {
         if ready[3] {
             match touch.as_mut().and_then(|t| t.read()) {
                 Some(Some(down)) => {
-                    d.touching = down;
-                    d.boost_for(d.cfg.boost_touch_ms);
+                    d.engine.touching = down;
+                    d.engine.boost(d.cfg.boost_touch_ms, false);
                 }
                 Some(None) => {}
-                None => touch = None,
+                None => {
+                    touch = None;
+                    d.engine.touching = false;
+                }
             }
+        }
+        if ready[5] && let Some((line, mut s)) = control.as_ref().and_then(|c| ctl::accept(c, d.cfg.uid)) {
+            let _ = std::io::Write::write_all(&mut s, d.engine.request(&line).as_bytes());
+        }
+        if ready[6..].iter().any(|r| *r) {
+            d.engine.active()
         }
     }
     cg::reset(d.cfg.uid);

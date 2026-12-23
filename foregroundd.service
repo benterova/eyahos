@@ -1,5 +1,5 @@
 [Unit]
-Description=Priority for the application in front
+Description=Speed and priority for what is on the screen
 After=systemd-user-sessions.service
 
 [Service]
@@ -10,6 +10,8 @@ Restart=on-failure
 RestartSec=5
 Nice=-5
 MemoryMax=48M
+StateDirectory=foregroundd
+RuntimeDirectory=foregroundd
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes

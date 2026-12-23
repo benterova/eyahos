@@ -5,7 +5,7 @@ use std::os::{
     unix::net::UnixStream,
 };
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, event_created_child,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_output, wl_registry},
 };
@@ -37,9 +37,13 @@ struct State {
     info: Option<zti::ZcosmicToplevelInfoV1>,
     changed: bool,
     list_changed: bool,
+    mode: Option<(i32, i32, f64)>,
 }
 
 pub struct Client {
+    pub pid: u32,
+    /// Name of the socket, for programs that are started for the desktop.
+    pub display: String,
     conn: Connection,
     queue: EventQueue<State>,
     state: State,
@@ -71,7 +75,7 @@ impl Client {
                 globals.registry().bind::<wl_output::WlOutput, _, _>(g.name, 1, &qh, ());
             }
             let _: ftl::ExtForeignToplevelListV1 = globals.bind(&qh, 1..=1, ()).ok()?;
-            return Some(Client { conn, queue, state });
+            return Some(Client { pid: comp, display: n, conn, queue, state });
         }
         None
     }
@@ -99,6 +103,10 @@ impl Client {
     pub fn take_list_changed(&mut self) -> bool {
         std::mem::take(&mut self.state.list_changed)
     }
+    /// Width, height and refresh rate of the screen.
+    pub fn mode(&self) -> Option<(i32, i32, f64)> {
+        self.state.mode
+    }
     pub fn windows(&self) -> &[Window] {
         &self.state.windows
     }
@@ -113,7 +121,15 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
         }
     }
 }
-wayland_client::delegate_noop!(State: ignore wl_output::WlOutput);
+impl Dispatch<wl_output::WlOutput, ()> for State {
+    fn event(s: &mut Self, _: &wl_output::WlOutput, e: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_output::Event::Mode { flags: WEnum::Value(f), width, height, refresh } = e
+            && f.contains(wl_output::Mode::Current)
+        {
+            s.mode = Some((width, height, refresh as f64 / 1000.0));
+        }
+    }
+}
 wayland_client::delegate_noop!(State: ignore zti::ZcosmicToplevelInfoV1);
 
 impl Dispatch<ftl::ExtForeignToplevelListV1, ()> for State {
