@@ -38,6 +38,7 @@ const SOUND_PAUSE: Duration = Duration::from_millis(125);
 const TABLET_CONFIG: &str = "io.github.cosmic_ext.Tablet";
 /// Read by the night light service in cosmic-settings-daemon.
 const NIGHT_LIGHT_CONFIG: &str = "com.system76.CosmicSettings.NightLight";
+const COMPOSITOR_CONFIG: &str = "com.system76.CosmicComp";
 const TIME_CONFIG: &str = "com.system76.CosmicAppletTime";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,6 +273,8 @@ pub struct Shade {
     volume_sound: Option<Instant>,
     announced: Option<watch::Sender<bool>>,
     pub clock_24h: bool,
+    /// Whether things may move by themselves.
+    pub motion: bool,
 
     applet: Option<NotificationsAppletProxy<'static>>,
     pub notifications: Vec<Notification>,
@@ -348,6 +351,10 @@ impl Shade {
         self.desktop_mode.load(false);
         self.clock_24h =
             Config::new(TIME_CONFIG, 1).is_ok_and(|c| c.get("military_time").unwrap_or(false));
+
+        // The switch for the motion of windows counts here, too.
+        self.motion = Config::new(COMPOSITOR_CONFIG, 1)
+            .map_or(true, |c| c.get("tablet_motion").unwrap_or(true));
 
         self.media.open();
 
@@ -625,6 +632,7 @@ impl cosmic::Application for Shade {
             volume: None,
             volume_requests: None,
             clock_24h: false,
+            motion: true,
             applet: None,
             notifications: Vec::new(),
             media: Deck::default(),

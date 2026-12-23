@@ -6,6 +6,7 @@ use crate::fl;
 use crate::gesture::gesture;
 use crate::media::{Media, time};
 use crate::notifications::default_action;
+use crate::slide::{self, Name, slide};
 use cosmic::cosmic_theme::Component;
 use cosmic::iced::core::text::{Ellipsize, EllipsizeHeightLimit, Wrapping};
 use cosmic::iced::widget::slider as iced_slider;
@@ -400,28 +401,6 @@ fn media_button<'a>(
     if enabled { button.shrinks() } else { button }.into()
 }
 
-/// Which of several players the card shows.
-fn dots<'a>(at: usize, count: usize) -> Element<'a, Message> {
-    let dots = (0..count.min(8)).map(|index| {
-        container(widget::space::horizontal().width(8).height(8))
-            .class(theme::Container::custom(move |theme| {
-                let color = Color::from(plain(theme).on);
-                let color = color.scale_alpha(if index == at { 0.9 } else { 0.3 });
-                container::Style::default()
-                    .background(color)
-                    .border(Border {
-                        radius: 4.0.into(),
-                        ..Border::default()
-                    })
-            }))
-            .into()
-    });
-    container(row::with_children(dots).spacing(8))
-        .center_x(Length::Fill)
-        .padding([0.0, 0.0, 12.0, 0.0])
-        .into()
-}
-
 impl Shade {
     pub fn view_shade(&self) -> Element<'_, Message> {
         widget::responsive(|size| self.view_sized(size)).into()
@@ -681,20 +660,62 @@ impl Shade {
     /// What plays, and the notifications below it.
     fn messages(&self) -> Element<'_, Message> {
         column::with_capacity(2)
-            .push_maybe(
-                self.media
-                    .players
-                    .current()
-                    .map(|media| self.media_card(media)),
-            )
+            .push_maybe(self.media_cards())
             .push(self.notification_list())
             .spacing(PADDING)
             .into()
     }
 
+    /// The cards of all players, of which one is shown.
+    fn media_cards<'a>(&'a self) -> Option<Element<'a, Message>> {
+        let players = &self.media.players;
+        let shown = players.current()?;
+        let current = players.shown().position(|m| m.player == shown.player)?;
+        let several = players.shown().count() > 1;
+        let dots = if several { slide::DOTS_HEIGHT } else { 0.0 };
+        let card = |media: &'a Media, leaves: bool| {
+            let is_shown = !leaves && std::ptr::eq(media, shown);
+            // A finger that moves the position goes sideways, too.
+            let bar = if media.can_seek() {
+                PROGRESS_HEIGHT + 4.0
+            } else {
+                0.0
+            };
+            slide::Card {
+                name: Name {
+                    name: media.player.clone(),
+                    leaves,
+                },
+                content: self.media_card(media, is_shown, dots),
+                bar: bar + dots,
+            }
+        };
+        let cards = players
+            .shown()
+            .map(|media| card(media, false))
+            .chain(self.media.leaving().map(|media| card(media, true)))
+            .collect();
+        let slide = slide(
+            cards,
+            current,
+            self.motion,
+            |theme| plain(theme).on.into(),
+            Message::Media(Deck::Grab),
+            |player| Message::Media(Deck::Show(player)),
+        );
+        Some(slide.into())
+    }
+
     fn media_cover(&self, media: &Media) -> Element<'_, Message> {
         if let Some(cover) = self.media.cover(media) {
             return widget::image(cover.clone())
+                .width(COVER)
+                .height(COVER)
+                .into();
+        }
+        if self.media.awaits_cover(media) {
+            // Not the icon for the blink of an eye.
+            return widget::space::horizontal()
                 .width(COVER)
                 .height(COVER)
                 .into();
@@ -718,8 +739,13 @@ impl Shade {
         container(icon).center(COVER).into()
     }
 
-    fn media_card<'a>(&'a self, media: &'a Media) -> Element<'a, Message> {
-        let (at, count) = self.media.players.place();
+    /// The card of one player. `dots` is the height that stays free below.
+    fn media_card<'a>(
+        &'a self,
+        media: &'a Media,
+        is_shown: bool,
+        dots: f32,
+    ) -> Element<'a, Message> {
         let name = match self.media.app(media) {
             Some(app) => app.name.as_str(),
             None => media.names[1].as_str(),
@@ -775,28 +801,25 @@ impl Shade {
             .push(buttons)
             .padding([0.0, GAP, 0.0, 0.0])
             .align_y(Alignment::Center);
-        let mut top = gesture(top).on_swipe_up(Message::Close);
-        if count > 1 {
-            top = top.on_swipe_left_or_right(
-                Message::Media(Deck::Turn(true)),
-                Message::Media(Deck::Turn(false)),
-            );
-        }
+        let top = gesture(top).on_swipe_up(Message::Close);
 
-        // Outside of the gesture: a finger that moves the position swipes sideways.
-        let card = column::with_capacity(3)
+        // Outside of the gesture: a finger that moves the position may wander up.
+        let card = column::with_capacity(2)
             .push(top)
-            .push_maybe(self.media_progress(media))
-            .push_maybe((count > 1).then(|| dots(at, count)));
+            .push_maybe(self.media_progress(media, is_shown));
         container(card)
+            .padding([0.0, 0.0, dots, 0.0])
             .width(Length::Fill)
+            // Another player may have more to show.
+            .align_y(Alignment::Center)
             .class(card_class())
             .into()
     }
 
-    fn media_progress(&self, media: &Media) -> Option<Element<'_, Message>> {
+    fn media_progress(&self, media: &Media, is_shown: bool) -> Option<Element<'_, Message>> {
         let (position, length) = media.progress(Instant::now())?;
-        let position = self.media.dragged.unwrap_or(position).min(length);
+        let dragged = self.media.dragged.filter(|_| is_shown);
+        let position = dragged.unwrap_or(position).min(length);
         let time = |seconds, align| {
             container(text::caption(time(seconds)))
                 .width(if length < 3600 { 40.0 } else { 56.0 })

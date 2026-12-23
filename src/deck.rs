@@ -19,6 +19,10 @@ use tokio::task::spawn_blocking;
 
 /// How long to wait for the window of a player that was asked to show it.
 const RAISE_LIMIT: Duration = Duration::from_millis(1500);
+/// How long a player that starts waits for its cover before its card comes.
+const COVER_LIMIT: Duration = Duration::from_millis(400);
+/// Longer than a card needs to leave.
+const LEAVE_TIME: Duration = Duration::from_millis(1200);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -33,8 +37,14 @@ pub enum Message {
     /// The finger moves the position, in seconds.
     Drag(u32),
     Dropped,
-    /// Show the next player, or the one before.
-    Turn(bool),
+    /// The finger begins to pull the card aside.
+    Grab,
+    /// Show this player.
+    Show(String),
+    /// The next player waited long enough for its cover.
+    Ready,
+    /// The card of a player that is gone left the screen.
+    Left(u64),
     /// A window may have come after a call to the player. Wait until this time.
     Raised(String, Instant),
 }
@@ -63,6 +73,15 @@ struct Cover {
     title: String,
     number: u64,
     handle: Option<Handle>,
+    loading: bool,
+}
+
+/// What was on the card when its player went away, for the moment in which the next card replaces it.
+pub struct Leaving {
+    pub media: Media,
+    cover: Option<Handle>,
+    app: Option<Arc<App>>,
+    number: u64,
 }
 
 #[derive(Default)]
@@ -79,6 +98,7 @@ pub struct Deck {
     sources: HashMap<String, Arc<App>>,
     covers: HashMap<String, Cover>,
     cover_count: u64,
+    leaving: Option<Leaving>,
     /// The position under the finger, in seconds.
     pub dragged: Option<u32>,
 }
@@ -106,6 +126,7 @@ impl Deck {
         self.is_open = false;
         self.players.forget_choice();
         self.dragged = None;
+        self.leaving = None;
         if self.players.is_empty() {
             // Nothing left to look for. The ids of the windows are not valid in another connection.
             self.windows = Follow::No;
@@ -124,17 +145,86 @@ impl Deck {
     }
 
     pub fn cover(&self, media: &Media) -> Option<&Handle> {
+        if let Some(leaving) = self.left(media) {
+            return leaving.cover.as_ref();
+        }
         self.covers.get(&media.player)?.handle.as_ref()
     }
 
+    /// Whether the cover of this player will be there in a moment.
+    pub fn awaits_cover(&self, media: &Media) -> bool {
+        self.left(media).is_none()
+            && self
+                .covers
+                .get(&media.player)
+                .is_some_and(|cover| cover.loading && cover.handle.is_none())
+    }
+
     pub fn app(&self, media: &Media) -> Option<&App> {
+        if let Some(leaving) = self.left(media) {
+            return leaving.app.as_deref();
+        }
         self.sources.get(&media.player).map(|app| &**app)
+    }
+
+    /// The card of a player that is not there any more, while it leaves.
+    pub fn leaving(&self) -> Option<&Media> {
+        self.leaving.as_ref().map(|leaving| &leaving.media)
+    }
+
+    fn left(&self, media: &Media) -> Option<&Leaving> {
+        let leaving = self.leaving.as_ref()?;
+        (leaving.media.player == media.player).then_some(leaving)
+    }
+
+    /// What is on the card now, in case that it goes.
+    fn face(&self) -> Option<Leaving> {
+        let media = self.players.current().filter(|_| self.is_open)?;
+        Some(Leaving {
+            cover: self.cover(media).cloned(),
+            app: self.sources.get(&media.player).cloned(),
+            media: media.clone(),
+            number: 0,
+        })
+    }
+
+    /// Prepares the way from one card to another that was not the wish of the user.
+    fn follow(&mut self, before: Leaving) -> Task<Message> {
+        let is_shown = |player: &str| self.players.shown().any(|media| media.player == player);
+        if let Some(leaving) = &self.leaving
+            && is_shown(&leaving.media.player)
+        {
+            self.leaving = None;
+        }
+        let Some(after) = self.players.current() else {
+            return Task::none();
+        };
+        if after.player == before.media.player {
+            return Task::none();
+        }
+        self.dragged = None;
+        if !is_shown(&before.media.player) {
+            self.cover_count += 1;
+            let number = self.cover_count;
+            self.leaving = Some(Leaving { number, ..before });
+            return later(LEAVE_TIME, Message::Left(number));
+        }
+        if self.awaits_cover(after) {
+            self.players.keep(Some(before.media.player));
+            return later(COVER_LIMIT, Message::Ready);
+        }
+        Task::none()
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let now = Instant::now();
         match message {
-            Message::Player(event) => return self.event(event, now),
+            Message::Player(event) => {
+                let before = self.face();
+                let task = self.event(event, now);
+                let follow = before.map_or_else(Task::none, |before| self.follow(before));
+                return Task::batch([task, follow]);
+            }
             Message::Apps(apps) => {
                 self.apps = Some(apps);
                 self.find_all();
@@ -149,6 +239,9 @@ impl Deck {
                     && cover.number == number
                 {
                     cover.handle = handle;
+                    cover.loading = false;
+                    // The one that waited for it may come now.
+                    self.players.keep(None);
                 }
             }
             Message::Toggle => {
@@ -174,9 +267,21 @@ impl Deck {
                     self.control(Command::Seek(seek));
                 }
             }
-            Message::Turn(forward) => {
+            // This also brings the position on the other cards up to date before they show.
+            Message::Grab => _ = self.players.use_current(|_| ()),
+            Message::Show(player) => {
                 self.dragged = None;
-                self.players.turn(forward);
+                self.players.choose(player);
+            }
+            Message::Ready => self.players.keep(None),
+            Message::Left(number) => {
+                if self
+                    .leaving
+                    .as_ref()
+                    .is_some_and(|left| left.number == number)
+                {
+                    self.leaving = None;
+                }
             }
             Message::Raised(player, until) => {
                 if let Follow::Yes(windows) = &self.windows
@@ -307,6 +412,7 @@ impl Deck {
             number,
             // The old cover stays until the new one is there. It takes a few milliseconds.
             handle: known.and_then(|known| known.handle.clone()),
+            loading: true,
         };
         self.covers.insert(player.to_owned(), cover);
         let player = player.to_owned();
@@ -345,6 +451,13 @@ impl Deck {
         }
         window
     }
+}
+
+fn later(time: Duration, message: Message) -> Task<Message> {
+    cosmic::task::future(async move {
+        tokio::time::sleep(time).await;
+        message
+    })
 }
 
 fn wait(windows: Windows, player: String, until: Instant) -> Task<Message> {

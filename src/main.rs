@@ -10,6 +10,7 @@ mod media;
 mod mpris;
 mod notifications;
 mod player;
+mod slide;
 mod system;
 mod tailscale;
 mod tasks;

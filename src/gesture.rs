@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 const LONG_PRESS: Duration = Duration::from_millis(500);
 /// Movement below this still counts as holding still.
-const SLOP: f32 = 12.0;
+pub const SLOP: f32 = 12.0;
 const SWIPE: f32 = 56.0;
 /// How much smaller the content gets under a finger, in logical pixels on each side.
 const SHRINK: f32 = 3.0;
@@ -38,8 +38,7 @@ pub struct Gesture<'a, Message> {
     content: Element<'a, Message>,
     on_long_press: Option<Message>,
     on_swipe_up: Option<Message>,
-    /// For a swipe to the left and to the right.
-    on_swipe_sideways: Option<(Message, Message)>,
+    on_swipe_sideways: Option<Message>,
     shrinks: bool,
 }
 
@@ -54,15 +53,8 @@ impl<Message> Gesture<'_, Message> {
         self
     }
 
-    pub fn on_swipe_sideways(self, message: Message) -> Self
-    where
-        Message: Clone,
-    {
-        self.on_swipe_left_or_right(message.clone(), message)
-    }
-
-    pub fn on_swipe_left_or_right(mut self, left: Message, right: Message) -> Self {
-        self.on_swipe_sideways = Some((left, right));
+    pub fn on_swipe_sideways(mut self, message: Message) -> Self {
+        self.on_swipe_sideways = Some(message);
         self
     }
 
@@ -99,14 +91,14 @@ struct Press {
     moved: bool,
 }
 
-enum Input {
+pub enum Input {
     Down(Option<touch::Finger>, Point),
     Move(Option<touch::Finger>, Point),
     End(Option<touch::Finger>),
     Other,
 }
 
-fn classify(event: &Event, cursor: mouse::Cursor) -> Input {
+pub fn classify(event: &Event, cursor: mouse::Cursor) -> Input {
     use mouse::{Button::Left, Event as Mouse};
     use touch::Event as Touch;
     match event {
@@ -164,8 +156,7 @@ impl<Message: Clone> Gesture<'_, Message> {
                     return self.on_swipe_up.clone();
                 }
                 if dx.abs() > 1.5 * SWIPE && dx.abs() > 2.0 * dy.abs() {
-                    let (left, right) = self.on_swipe_sideways.as_ref()?;
-                    return Some(if dx < 0.0 { left } else { right }.clone());
+                    return self.on_swipe_sideways.clone();
                 }
             }
             Input::End(finger) => {

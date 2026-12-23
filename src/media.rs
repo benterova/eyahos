@@ -320,6 +320,8 @@ pub struct Players {
     all: Vec<Media>,
     /// The player that the user swiped to or used in this shade.
     chosen: Option<String>,
+    /// Stays on the card for a moment, until the next one is ready.
+    kept: Option<String>,
     count: u64,
 }
 
@@ -385,14 +387,18 @@ impl Players {
         self.all.clear();
     }
 
-    fn shown(&self) -> impl Iterator<Item = &Media> {
+    pub fn shown(&self) -> impl Iterator<Item = &Media> {
         self.all.iter().filter(|media| media.is_shown())
     }
 
     /// The player for the card: the chosen one, else one that plays, else the one used last.
     pub fn current(&self) -> Option<&Media> {
-        self.shown()
-            .find(|media| self.chosen.as_ref() == Some(&media.player))
+        let find = |name: &Option<String>| {
+            self.shown()
+                .find(|media| name.as_ref() == Some(&media.player))
+        };
+        find(&self.chosen)
+            .or_else(|| find(&self.kept))
             .or_else(|| self.shown().max_by_key(|media| (media.playing, media.used)))
     }
 
@@ -406,27 +412,19 @@ impl Players {
         result
     }
 
-    /// Which of how many players is on the card.
-    pub fn place(&self) -> (usize, usize) {
-        let current = self.current().map(|media| &media.player);
-        let at = self
-            .shown()
-            .position(|media| Some(&media.player) == current);
-        (at.unwrap_or(0), self.shown().count())
+    /// Shows this player, because the user swiped to it.
+    pub fn choose(&mut self, player: String) {
+        self.chosen = Some(player);
     }
 
-    /// Shows the next player or the one before, and starts again at the end.
-    pub fn turn(&mut self, forward: bool) {
-        let (at, count) = self.place();
-        if count > 1 {
-            let next = (at + if forward { 1 } else { count - 1 }) % count;
-            let player = self.shown().nth(next).map(|media| media.player.clone());
-            self.chosen = player;
-        }
+    /// Keeps a player on the card for now, or no longer.
+    pub fn keep(&mut self, player: Option<String>) {
+        self.kept = player;
     }
 
     pub fn forget_choice(&mut self) {
         self.chosen = None;
+        self.kept = None;
     }
 }
 
@@ -503,7 +501,7 @@ mod tests {
         assert_eq!(shown(&players), Some("A"), "a stopped player is like none");
         assert!(!set(&mut players, ":c", "Playing"));
         players.remove("a");
-        assert_eq!((shown(&players), players.place()), (None, (0, 0)));
+        assert_eq!((shown(&players), players.shown().count()), (None, 0));
     }
 
     #[test]
@@ -521,22 +519,23 @@ mod tests {
     }
 
     #[test]
-    fn swipes_go_round_and_taps_stay() {
+    fn swipes_and_taps_stay() {
         let now = Instant::now();
         let mut players = Players::default();
         for (name, playing) in [("a", false), ("b", true), ("c", false)] {
             add(&mut players, name, name, playing, now);
         }
-        assert_eq!((shown(&players), players.place()), (Some("b"), (1, 3)));
-        for expected in ["c", "a", "b", "c"] {
-            players.turn(true);
-            assert_eq!(shown(&players), Some(expected));
-        }
-        players.turn(false);
-        players.turn(false);
-        assert_eq!(shown(&players), Some("a"));
-        players.forget_choice();
         assert_eq!(shown(&players), Some("b"));
+        players.choose("a".into());
+        assert_eq!(shown(&players), Some("a"));
+        // A player that waits for its cover does not count more than a swipe.
+        players.keep(Some("c".into()));
+        assert_eq!(shown(&players), Some("a"));
+        players.choose("gone".into());
+        assert_eq!(shown(&players), Some("c"));
+        players.keep(None);
+        assert_eq!(shown(&players), Some("b"));
+        players.choose("c".into());
         // Pausing one while another plays must not change the card under the finger.
         players.signal(":c", now, |media, now| {
             media.apply(&status("Playing"), Source::Signal, now);
@@ -546,10 +545,6 @@ mod tests {
         assert!(!players.current().unwrap().playing);
         players.forget_choice();
         assert_eq!(shown(&players), Some("b"));
-        let mut one = Players::default();
-        add(&mut one, "a", "A", false, now);
-        one.turn(true);
-        assert_eq!(shown(&one), Some("A"));
     }
 
     #[test]
