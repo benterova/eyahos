@@ -121,6 +121,7 @@ pub fn run(command: Option<Command>) {
         outputs: OutputState::new(&globals, &qh),
         toplevels: ToplevelInfoState::try_new(&registry, &qh),
         manager: ToplevelManagerState::try_new(&registry, &qh),
+        places: Vec::new(),
         shots: capture::bind(&globals, &qh),
         registry,
         activation: ActivationState::bind(&globals, &qh).ok(),
@@ -240,6 +241,8 @@ struct App {
     outputs: OutputState,
     toplevels: Option<ToplevelInfoState>,
     manager: Option<ToplevelManagerState>,
+    /// What the compositor knows about the icons of the windows
+    places: Vec<(u32, [i32; 4])>,
     shots: Shots,
     activation: Option<ActivationState>,
     viewporter: Option<WpViewporter>,
@@ -437,6 +440,34 @@ impl App {
         }
     }
 
+    /// Tells the compositor where the windows have their icons.
+    fn tell_places(&mut self) {
+        let (Some(manager), Some(surfaces)) = (&self.manager, &self.surfaces) else {
+            return;
+        };
+        let places = self.ui.state.icon_places();
+        if places == self.places {
+            return;
+        }
+        let toplevels = self.toplevels.iter().flat_map(ToplevelInfoState::toplevels);
+        for info in toplevels {
+            let id = info.foreign_toplevel.id().protocol_id();
+            let place = |places: &[(u32, [i32; 4])]| {
+                places.iter().find(|(window, _)| *window == id).map(|p| p.1)
+            };
+            let (new, old) = (place(&places), place(&self.places));
+            if let Some(handle) = &info.cosmic_toplevel
+                && new != old
+            {
+                // An empty one takes it back.
+                let [x, y, w, h] = new.unwrap_or_default();
+                let surface = surfaces.home.wl_surface();
+                manager.manager.set_rectangle(handle, surface, x, y, w, h);
+            }
+        }
+        self.places = places;
+    }
+
     fn set_scale(&mut self, scale: f32) {
         if scale == self.ui.res.scale {
             return;
@@ -497,6 +528,9 @@ impl App {
             });
         }
         self.run_effects();
+        if !self.moving {
+            self.tell_places();
+        }
         self.sync_keyboard();
         self.sync_text_input();
         self.set_timer(now);

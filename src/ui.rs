@@ -37,7 +37,6 @@ const LAUNCH_LIMIT: Duration = Duration::from_secs(8);
 /// Another tap within this time does not start the application again.
 const START_LIMIT: Duration = Duration::from_secs(5);
 /// Time in which the line below a starting application grows.
-const LAUNCH_LINE: f32 = 5.0;
 /// Cards about files and new applications leave after this time.
 const CARD_LIFE: Duration = Duration::from_secs(15 * 60);
 /// Height of a row in the list of all applications, and of a favourite.
@@ -187,12 +186,11 @@ pub struct Launching {
     done: Option<Instant>,
 }
 
-impl Launching {
-    /// Length of the line below the row, from 0 to 1. It slows down and never quite arrives.
-    pub fn progress(&self, now: Instant) -> f32 {
-        let t = (now.duration_since(self.at).as_secs_f32() / LAUNCH_LINE).min(1.0);
-        0.92 * (1.0 - (1.0 - t).powi(3))
-    }
+/// How far something looks pressed. It follows the finger and does not jump back.
+struct Feedback {
+    host: Host,
+    target: Target,
+    strength: Spring,
 }
 
 impl Press {
@@ -336,6 +334,10 @@ pub struct State {
     pub editing: bool,
     pub dragged: Option<(String, f32)>,
     pub press: Option<Press>,
+    feedback: Vec<Feedback>,
+    /// How much of its place the card with what plays has, and what it shows while it goes.
+    pub media_shown: Spring,
+    last_media: Option<Media>,
     pub hover: Option<(Host, Target)>,
     pub launching: Option<Launching>,
     /// What was started a moment ago and has no window yet.
@@ -443,6 +445,9 @@ impl State {
             editing: false,
             dragged: None,
             press: None,
+            feedback: Vec::new(),
+            media_shown: Spring::new(0.0, 24.0, 1.0),
+            last_media: None,
             hover: None,
             launching: None,
             starting: Vec::new(),
@@ -564,6 +569,9 @@ impl State {
         let active = self.tasks.active();
         self.source
             .update(media.as_ref(), &self.all, &self.tasks.all, active);
+        if let Some(gone) = self.media.take() {
+            self.last_media = Some(gone);
+        }
         self.media = media;
         self.find_player();
     }
@@ -961,6 +969,8 @@ impl State {
             _ => None,
         });
         moving |= self.notices.step(dt, held);
+        moving |= self.step_feedback(dt);
+        moving |= self.step_media(dt);
         for place in self.places.values_mut() {
             place.step(dt, 0.3);
             moving |= !place.resting();
@@ -1013,13 +1023,7 @@ impl State {
             .filter(|press| press.mode == Mode::Pending)
             .map(|press| press.at + LONG_PRESS);
         let launching = self.launching.as_ref().map(|launching| {
-            let end = launching.done.unwrap_or(launching.at + LAUNCH_LIMIT);
-            // The line below the row grows slowly. A few steps per second look the same as every frame.
-            if launching.progress(self.now) < 0.91 {
-                end.min(self.now + Duration::from_millis(50))
-            } else {
-                end
-            }
+            launching.done.unwrap_or(launching.at + LAUNCH_LIMIT)
         });
         let cards = self.cards.iter().map(|card| card.until).min();
         let tasks = self.tasks.next_wake();
@@ -1065,6 +1069,100 @@ impl State {
                 self.grid.glide_to((row - CELL).clamp(0.0, self.grid.max));
             }
         }
+    }
+
+    // Feedback
+
+    fn step_feedback(&mut self, dt: f32) -> bool {
+        let pressed = self
+            .press
+            .as_ref()
+            .filter(|press| press.shows())
+            .and_then(|press| Some((press.host, press.target.clone()?)));
+        for feedback in &mut self.feedback {
+            feedback.strength.target = 0.0;
+        }
+        if let Some((host, target)) = pressed {
+            let same = |f: &&mut Feedback| f.host == host && f.target == target;
+            if let Some(feedback) = self.feedback.iter_mut().find(same) {
+                feedback.strength.target = 1.0;
+            } else {
+                // Part of it is there with the first frame, so that a short tap shows, too.
+                let mut strength = Spring::new(0.4, 36.0, 1.0);
+                strength.target = 1.0;
+                self.feedback.push(Feedback {
+                    host,
+                    target,
+                    strength,
+                });
+            }
+        }
+        for feedback in &mut self.feedback {
+            feedback.strength.step(dt, 0.01);
+        }
+        self.feedback
+            .retain(|f| !(f.strength.resting() && f.strength.target == 0.0));
+        self.feedback.iter().any(|f| !f.strength.resting())
+    }
+
+    /// How far something looks pressed, from 0 to 1.
+    pub fn pressed(&self, host: Host, target: &Target) -> f32 {
+        self.feedback
+            .iter()
+            .find(|f| f.host == host && f.target == *target)
+            .map_or(0.0, |f| f.strength.pos.clamp(0.0, 1.0))
+    }
+
+    fn step_media(&mut self, dt: f32) -> bool {
+        let shown = self.config.show_media && self.media.is_some();
+        self.media_shown.target = f32::from(u8::from(shown));
+        // Nobody sees the way there.
+        if self.tasks.covered() {
+            self.media_shown.hold(self.media_shown.target);
+        }
+        self.media_shown.step(dt, 0.004);
+        if self.media_shown.resting() && !shown {
+            self.last_media = None;
+        }
+        !self.media_shown.resting()
+    }
+
+    /// What the card about media shows, also while it goes away.
+    pub fn shown_media(&self) -> Option<&Media> {
+        let current = self.media.as_ref().filter(|_| self.config.show_media);
+        current.or(self.last_media.as_ref())
+    }
+
+    /// Where the open windows have their icon on the home view, for the compositor: windows go there and come from
+    /// there. Left, top, width and height on the surface.
+    pub fn icon_places(&self) -> Vec<(u32, [i32; 4])> {
+        let rect = |x: f32, y: f32, w: f32, h: f32| {
+            [x, y + self.inset, w, h].map(|value| value.round() as i32)
+        };
+        if self.sheet_is_visible() || self.list.pos > 0.5 {
+            return Vec::new();
+        }
+        let area = self.task_area();
+        let (_, height) = self.favorites_place();
+        let (left, _) = self.layout().rows;
+        let mut places = Vec::new();
+        for task in &self.tasks.all {
+            let favorite = self
+                .favorites
+                .iter()
+                .find(|app| self.tasks.of(app).any(|id| id == task.id));
+            if let Some(place) = favorite.and_then(|app| self.places.get(&app.id)) {
+                let size = (height * 0.68).round();
+                let top = place.target + (height - size) / 2.0;
+                places.push((task.id, rect(left, top, size, size)));
+            } else if let Some(area) = &area {
+                let (x, width) = self.tasks.span(task);
+                if x + width > area.left && x < area.right {
+                    places.push((task.id, rect(x, area.top, width, area.height)));
+                }
+            }
+        }
+        places
     }
 
     // Launching
@@ -2150,6 +2248,34 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_eases_in_and_out_and_then_nothing_moves() {
+        let mut state = state();
+        let target = Target::Media(MediaCommand::PlayPause);
+        let mut now = Instant::now();
+        let mut step = |state: &mut State| {
+            now += Duration::from_millis(11);
+            state.tick(now)
+        };
+        while step(&mut state) {}
+        state.down(Host::Home, Some(1), 50.0, 50.0);
+        step(&mut state);
+        let first = state.pressed(Host::Home, &target);
+        assert!(first > 0.3 && first < 1.0);
+        for _ in 0..30 {
+            step(&mut state);
+        }
+        assert_eq!(state.pressed(Host::Home, &target), 1.0);
+        state.up(Some(1));
+        step(&mut state);
+        let after = state.pressed(Host::Home, &target);
+        assert!(after > 0.5 && after < 1.0);
+        let steps = (0..100).take_while(|_| step(&mut state)).count();
+        assert!(steps < 40, "{steps}");
+        assert_eq!(state.pressed(Host::Home, &target), 0.0);
+        assert!(!step(&mut state));
+    }
 
     /// A home view with one button at the top left.
     fn state() -> State {

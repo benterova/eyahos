@@ -28,12 +28,6 @@ fn smooth(t: f32) -> f32 {
 }
 
 impl State {
-    fn pressed(&self, host: Host, target: &Target) -> bool {
-        self.press.as_ref().is_some_and(|press| {
-            press.host == host && press.target.as_ref() == Some(target) && press.shows()
-        })
-    }
-
     fn hovered(&self, host: Host, target: &Target) -> bool {
         self.press.is_none()
             && self
@@ -44,13 +38,8 @@ impl State {
 
     /// Strength of the highlight behind something that can be pressed.
     fn glow(&self, host: Host, target: &Target) -> f32 {
-        if self.pressed(host, target) {
-            0.16
-        } else if self.hovered(host, target) {
-            0.07
-        } else {
-            0.0
-        }
+        let hovered = if self.hovered(host, target) { 0.07 } else { 0.0 };
+        (0.16 * self.pressed(host, target)).max(hovered)
     }
 
     /// How far a row is pulled aside.
@@ -261,8 +250,7 @@ fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32)
 
 /// Height of all cards about files, applications and media.
 pub fn cards_height(state: &State) -> f32 {
-    let media = state.config.show_media && state.media.is_some();
-    state.cards.len() as f32 * 68.0 + if media { 92.0 } else { 0.0 }
+    state.cards.len() as f32 * 68.0 + 92.0 * state.media_shown.pos.clamp(0.0, 1.0)
 }
 
 /// Where the cards end in landscape: at the bottom, or above the open windows.
@@ -311,7 +299,7 @@ fn tasks_row(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32) {
             p.shift.1 = task.lift.pos;
             let target = Target::Task(task.id);
             let pressed = state.pressed(Host::Home, &target);
-            let zoom = if pressed { 0.97 } else { 1.0 };
+            let zoom = 1.0 - 0.03 * pressed;
             if let Some(picture) = &task.picture {
                 p.card(picture, x, area.top, zoom);
             } else {
@@ -381,7 +369,8 @@ fn tasks_row(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32) {
 fn cards(state: &State, p: &mut Painter<'_>, layout: &Layout, top: f32) {
     let theme = p.res.theme.clone();
     let (x, width) = layout.column;
-    let media = state.media.as_ref().filter(|_| state.config.show_media);
+    let shown = state.media_shown.pos.clamp(0.0, 1.0);
+    let media = state.shown_media().filter(|_| shown > 0.0);
     let needed = cards_height(state) + state.notices.rows.pos * notices::ROW;
     let mut y = if layout.portrait {
         let free = state.favorites_place().0 - top - needed;
@@ -465,11 +454,8 @@ fn cards(state: &State, p: &mut Painter<'_>, layout: &Layout, top: f32) {
             let label_width =
                 p.res.fonts.run(&label, 16.0 * p.res.scale, 600, None).width / p.res.scale;
             let button = label_width + 32.0;
-            let color = if state.pressed(Host::Home, &target) {
-                theme.accent.mix(theme.text, 0.25)
-            } else {
-                theme.accent
-            };
+            let pressed = state.pressed(Host::Home, &target);
+            let color = theme.accent.mix(theme.text, 0.25 * pressed);
             p.fill(right - button, middle - 20.0, button, 40.0, 20.0, color);
             p.text(
                 &label,
@@ -505,7 +491,12 @@ fn cards(state: &State, p: &mut Painter<'_>, layout: &Layout, top: f32) {
     if let Some(media) = media
         && y + 80.0 <= bottom
     {
+        // It fades in while the others make room for it.
+        let (alpha, shift) = (p.alpha, p.shift.1);
+        p.alpha *= smooth(shown * 1.6 - 0.6);
+        p.shift.1 += 14.0 * (1.0 - shown);
         media_card(state, media, p, x, y, width);
+        (p.alpha, p.shift.1) = (alpha, shift);
     }
 }
 
@@ -744,26 +735,11 @@ fn row(state: &State, p: &mut Painter<'_>, rows: (f32, f32), row: &Row<'_>) {
         20.0,
         color.fade(strength),
     );
-    if let Some(launching) = launching {
-        let length = (wide - 40.0) * launching.progress(state.now);
-        p.fill(
-            left + 20.0,
-            row.y + row.height - 5.0,
-            length,
-            2.0,
-            1.0,
-            theme.accent,
-        );
-    }
 
     let zoom = launching.map_or(1.0, |launching| {
         1.0 + launching.lift.pos.clamp(-0.3, 0.6) * 0.8
     });
-    let zoom = if state.pressed(Host::Home, &row.target) {
-        zoom * 0.94
-    } else {
-        zoom
-    };
+    let zoom = zoom * (1.0 - 0.06 * state.pressed(Host::Home, &row.target));
     p.app_icon(row.app, x + icon / 2.0, middle, icon, zoom);
 
     let text = x + icon + 20.0;
@@ -928,11 +904,7 @@ fn favorites(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32, me
     if state.editing {
         let y = top + state.favorites.len() as f32 * height + 10.0;
         let pressed = state.pressed(Host::Home, &Target::Done);
-        let color = if pressed {
-            theme.accent.mix(theme.text, 0.25)
-        } else {
-            theme.accent
-        };
+        let color = theme.accent.mix(theme.text, 0.25 * pressed);
         p.fill(x - ROW_PAD, y, 132.0, 48.0, 24.0, color);
         p.text(
             &fl!("done"),
@@ -1433,22 +1405,10 @@ fn cell(
     let zoom = launching.map_or(1.0, |launching| {
         1.0 + launching.lift.pos.clamp(-0.3, 0.6) * 0.8
     });
-    let zoom = if state.pressed(Host::Sheet, &target) {
-        zoom * 0.94
-    } else {
-        zoom
-    };
+    let zoom = zoom * (1.0 - 0.06 * state.pressed(Host::Sheet, &target));
     p.app_icon(app, x + 32.0, middle, 40.0, zoom);
     let (text, room) = (x + 66.0, Some(width - 78.0));
-    if let Some(launching) = launching {
-        p.fill(
-            x + 18.0,
-            y + CELL - 7.0,
-            (width - 36.0) * launching.progress(state.now),
-            2.0,
-            1.0,
-            theme.accent,
-        );
+    if launching.is_some() {
         p.text(
             &app.name,
             text,
