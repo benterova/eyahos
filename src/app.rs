@@ -2,6 +2,7 @@
 
 use crate::notifications::{self, NotificationsAppletProxy};
 use crate::system::{self, Radio, Volume, VolumeEvent, VolumeRequest};
+use crate::tailscale;
 use cosmic::app::{Core, CosmicFlags, Task};
 use cosmic::cctk::sctk::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use cosmic::cctk::wayland_client;
@@ -71,12 +72,13 @@ pub enum Tile {
     DoNotDisturb,
     NightLight,
     AirplaneMode,
+    Tailscale,
     Keyboard,
     Screenshot,
 }
 
 impl Tile {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Wifi,
         Self::Bluetooth,
         Self::RotationLock,
@@ -84,6 +86,7 @@ impl Tile {
         Self::DoNotDisturb,
         Self::NightLight,
         Self::AirplaneMode,
+        Self::Tailscale,
         Self::Keyboard,
         Self::Screenshot,
     ];
@@ -98,7 +101,8 @@ impl Tile {
             // Notifications have no page of their own.
             Self::DoNotDisturb => "desktop",
             Self::Keyboard => "accessibility-osk",
-            Self::Screenshot => return None,
+            // Tailscale has an app of its own.
+            Self::Tailscale | Self::Screenshot => return None,
         })
     }
 }
@@ -130,6 +134,11 @@ pub enum Message {
     Close,
     Tile(Tile),
     Settings(Option<&'static str>),
+    /// `None` when the state is not known
+    Tailscale(Option<tailscale::Status>),
+    TailscaleToggled(bool),
+    OpenTailscale,
+    TailscaleToken(Option<String>),
     Token(&'static str, Option<String>),
     TogglePowerMenu,
     Lock,
@@ -226,6 +235,8 @@ pub struct Shade {
     has_night_light: bool,
     has_keyboard: bool,
     has_screenshot: bool,
+    has_tailscale: bool,
+    tailscale: Option<tailscale::Status>,
     pub has_osd: bool,
 
     pub battery: Option<Battery>,
@@ -360,6 +371,14 @@ impl Shade {
                 },
             },
             Tile::Keyboard => self.keyboard.state(self.has_keyboard),
+            Tile::Tailscale if !self.has_tailscale => TileState::Missing,
+            Tile::Tailscale => match &self.tailscale {
+                None => TileState::Disabled { detail: None },
+                Some(status) => TileState::Ready {
+                    on: status.on,
+                    detail: Some(status.detail.clone()).filter(|detail| !detail.is_empty()),
+                },
+            },
             Tile::Screenshot if self.has_screenshot => TileState::Ready {
                 on: false,
                 detail: None,
@@ -406,6 +425,19 @@ impl Shade {
                     }
                 }
                 tokio::spawn(system::set_airplane_mode(on, present[0], present[1]));
+            }
+            Tile::Tailscale => {
+                let Some(status) = &mut self.tailscale else {
+                    return Task::none();
+                };
+                if status.needs_app {
+                    return cosmic::Application::update(self, Message::OpenTailscale);
+                }
+                status.on = !status.on;
+                status.detail.clear();
+                return cosmic::task::future(async {
+                    Message::TailscaleToggled(tailscale::toggle().await)
+                });
             }
             Tile::RotationLock => self.rotation_lock.toggle(),
             Tile::DarkMode => self.dark_mode.toggle(),
@@ -517,6 +549,8 @@ impl cosmic::Application for Shade {
             has_night_light: has_gamma_control(),
             has_keyboard: in_path("cosmic-osk"),
             has_screenshot: in_path("cosmic-screenshot"),
+            has_tailscale: in_path(tailscale::APP),
+            tailscale: None,
             has_osd: in_path("cosmic-osd"),
             battery: None,
             brightness: None,
@@ -590,6 +624,9 @@ impl cosmic::Application for Shade {
                 device_subscription("shade-battery").map(Message::Battery),
                 Subscription::run(minutes),
             ]);
+            if self.has_tailscale {
+                subscriptions.push(tailscale::status().map(Message::Tailscale));
+            }
             if let Some(bus) = &self.session_bus {
                 subscriptions
                     .push(settings_daemon::subscription(bus.clone()).map(Message::SettingsDaemon));
@@ -614,6 +651,16 @@ impl cosmic::Application for Shade {
                     if page[0].is_empty() { &[] } else { &page },
                     token,
                 );
+                return self.close();
+            }
+            Message::Tailscale(status) => self.tailscale = status,
+            Message::TailscaleToggled(true) => {}
+            Message::TailscaleToggled(false) | Message::OpenTailscale => {
+                return request_token(Some(APP_ID.into()), self.surface)
+                    .map(|token| cosmic::action::app(Message::TailscaleToken(token)));
+            }
+            Message::TailscaleToken(token) => {
+                spawn(tailscale::APP, &[], token);
                 return self.close();
             }
             Message::TogglePowerMenu => self.power_menu = !self.power_menu,

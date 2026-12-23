@@ -166,6 +166,14 @@ fn tile_face(tile: Tile, on: bool) -> (&'static str, String) {
         Tile::DoNotDisturb => ("notification-symbolic", fl!("do-not-disturb")),
         Tile::NightLight => ("weather-few-clouds-night-symbolic", fl!("night-light")),
         Tile::AirplaneMode => ("airplane-mode-symbolic", fl!("airplane-mode")),
+        Tile::Tailscale if on => (
+            "io.github.cosmic_ext.TabletTailscale-symbolic",
+            fl!("tailscale"),
+        ),
+        Tile::Tailscale => (
+            "io.github.cosmic_ext.TabletTailscale-off-symbolic",
+            fl!("tailscale"),
+        ),
         Tile::Keyboard => ("input-keyboard-symbolic", fl!("keyboard")),
         Tile::Screenshot => ("accessories-screenshot-symbolic", fl!("screenshot")),
     }
@@ -500,9 +508,12 @@ impl Shade {
             let class = filled(if on { accent } else { plain }, radius_m);
             let message = enabled.then_some(Message::Tile(tile));
             let face = wide_button(icon_name, label, detail, class, message);
-            let page = tile
-                .settings_page()
-                .map(|page| Message::Settings(Some(page)));
+            let page = match tile {
+                Tile::Tailscale => Some(Message::OpenTailscale),
+                _ => tile
+                    .settings_page()
+                    .map(|page| Message::Settings(Some(page))),
+            };
             tiles.push(gesture(face).on_long_press(page).into());
         }
         grid(tiles, TILES_PER_ROW)

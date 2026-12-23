@@ -7,6 +7,7 @@ night-light = Night light
 airplane-mode = Airplane mode
 keyboard = Keyboard
 screenshot = Screenshot
+tailscale = Tailscale
 
 on = On
 off = Off

@@ -5,6 +5,7 @@ mod gesture;
 mod localize;
 mod notifications;
 mod system;
+mod tailscale;
 mod view;
 
 use app::{APP_ID, Command, Flags, Shade};
