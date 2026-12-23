@@ -300,46 +300,8 @@ pub struct Ui {
 impl Ui {
     pub fn new(res: Resources) -> Self {
         let handler = HomeConfig::handler();
-        let mut state = State {
-            inset: 0.0,
-            size: (0.0, 0.0),
-            sheet_size: (0.0, 0.0),
-            now: Instant::now(),
-            stepped: Instant::now(),
-            config: HomeConfig::load(handler.as_ref()),
-            handler,
-            all: Vec::new(),
-            apps: Vec::new(),
-            sections: Vec::new(),
-            favorites: Vec::new(),
-            places: HashMap::new(),
-            clock_24h: config::clock_24h(),
-            media: None,
-            notices: Vec::new(),
-            battery: None,
-            cards: Vec::new(),
-            list: Spring::new(0.0, 26.0, 1.0),
-            scroll: Scroller::new(),
-            scrub: None,
-            wave: Spring::new(0.0, 24.0, 0.68),
-            wave_y: 0.0,
-            wave_host: Host::Home,
-            sheet: Spring::new(f32::MAX, 19.0, 1.0),
-            grid: Scroller::new(),
-            query: Field::default(),
-            results: Vec::new(),
-            focus: Focus::None,
-            selected: None,
-            menu: None,
-            pulled: None,
-            editing: false,
-            dragged: None,
-            press: None,
-            hover: None,
-            launching: None,
-            hits: [Vec::new(), Vec::new()],
-            effects: Vec::new(),
-        };
+        let config = HomeConfig::load(handler.as_ref());
+        let mut state = State::new(config, handler);
         state.set_apps(apps::load(&state.config));
         Self { state, res }
     }
@@ -385,6 +347,49 @@ impl Layout {
 }
 
 impl State {
+    fn new(config: HomeConfig, handler: Option<cosmic_config::Config>) -> Self {
+        Self {
+            inset: 0.0,
+            size: (0.0, 0.0),
+            sheet_size: (0.0, 0.0),
+            now: Instant::now(),
+            stepped: Instant::now(),
+            config,
+            handler,
+            all: Vec::new(),
+            apps: Vec::new(),
+            sections: Vec::new(),
+            favorites: Vec::new(),
+            places: HashMap::new(),
+            clock_24h: config::clock_24h(),
+            media: None,
+            notices: Vec::new(),
+            battery: None,
+            cards: Vec::new(),
+            list: Spring::new(0.0, 26.0, 1.0),
+            scroll: Scroller::new(),
+            scrub: None,
+            wave: Spring::new(0.0, 24.0, 0.68),
+            wave_y: 0.0,
+            wave_host: Host::Home,
+            sheet: Spring::new(f32::MAX, 19.0, 1.0),
+            grid: Scroller::new(),
+            query: Field::default(),
+            results: Vec::new(),
+            focus: Focus::None,
+            selected: None,
+            menu: None,
+            pulled: None,
+            editing: false,
+            dragged: None,
+            press: None,
+            hover: None,
+            launching: None,
+            hits: [Vec::new(), Vec::new()],
+            effects: Vec::new(),
+        }
+    }
+
     pub fn layout(&self) -> Layout {
         let (w, h) = self.size;
         let portrait = h > w;
@@ -1161,13 +1166,9 @@ impl State {
 
     pub fn down(&mut self, host: Host, finger: Option<i32>, x: f32, y: f32) {
         let y = y - self.inset_of(host);
-        match &self.press {
-            // It was lifted without anybody telling.
-            Some(press) if press.finger == finger => self.cancel(),
-            // One finger at a time.
-            Some(_) => return,
-            None => {}
-        }
+        // One finger at a time, and the last one counts. The end of an earlier touch may never have arrived, for example
+        // because the compositor took it for a gesture. Waiting for it would make the screen deaf.
+        self.cancel();
         let target = self.hit(host, x, y).map(|hit| hit.target.clone());
         let mut mode = Mode::Pending;
         // A touch stops what is still rolling, and is no tap then.
@@ -1814,5 +1815,60 @@ impl State {
             }) => &field.text,
             _ => &self.query.text,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A home view with one button at the top left.
+    fn state() -> State {
+        let mut state = State::new(HomeConfig::default(), None);
+        state.resize(Host::Home, (1280.0, 760.0));
+        state.resize(Host::Sheet, (1280.0, 760.0));
+        state.hits[0].push(Hit {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 100.0,
+            target: Target::Media(MediaCommand::PlayPause),
+        });
+        state
+    }
+
+    fn taps(state: &mut State) -> usize {
+        std::mem::take(&mut state.effects)
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Media(_)))
+            .count()
+    }
+
+    #[test]
+    fn a_touch_without_an_end_does_not_block_the_next_one() {
+        let mut state = state();
+        state.down(Host::Home, Some(1), 500.0, 300.0);
+        state.down(Host::Home, Some(2), 50.0, 50.0);
+        state.up(Some(2));
+        assert_eq!(taps(&mut state), 1);
+        // The same with the same number for the finger, and after the start of a movement.
+        state.down(Host::Home, Some(0), 500.0, 600.0);
+        state.moved(Host::Home, Some(0), 500.0, 400.0);
+        assert!(state.sheet_is_visible());
+        state.down(Host::Home, Some(0), 50.0, 50.0);
+        assert!(!state.sheet_is_open());
+        state.up(Some(0));
+        assert_eq!(taps(&mut state), 1);
+    }
+
+    #[test]
+    fn the_late_end_of_an_old_touch_changes_nothing() {
+        let mut state = state();
+        state.down(Host::Home, Some(1), 500.0, 300.0);
+        state.down(Host::Home, Some(2), 50.0, 50.0);
+        state.up(Some(1));
+        assert_eq!(taps(&mut state), 0);
+        state.up(Some(2));
+        assert_eq!(taps(&mut state), 1);
     }
 }

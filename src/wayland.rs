@@ -498,6 +498,7 @@ impl App {
         for effect in std::mem::take(&mut self.ui.state.effects) {
             match effect {
                 Effect::Launch { app, action } => {
+                    self.drop_touch();
                     let id = app.id.clone();
                     self.request_token(
                         id,
@@ -589,6 +590,13 @@ impl App {
 
     fn host(&self, surface: &wl_surface::WlSurface) -> Option<Host> {
         self.surfaces.as_ref()?.host(surface)
+    }
+
+    /// Ends every touch. For all cases in which something else gets the finger, or nobody sees this surface any more.
+    fn drop_touch(&mut self) {
+        self.finger_host.clear();
+        self.ui.state.cancel();
+        self.dirty = true;
     }
 
     fn sync_keyboard(&mut self) {
@@ -755,9 +763,12 @@ impl CompositorHandler for App {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _: &wl_output::WlOutput,
     ) {
+        if self.host(surface).is_some() {
+            self.drop_touch();
+        }
     }
 }
 
@@ -765,7 +776,7 @@ impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
         // The screen went away. Start over on another one, or when it is back.
         self.surfaces = None;
-        self.finger_host.clear();
+        self.drop_touch();
         self.ui.state.go_home(true);
         if self.outputs.outputs().next().is_some() {
             self.create_surfaces();
@@ -878,9 +889,7 @@ impl SeatHandler for App {
                 if let Some(touch) = self.touch.take() {
                     touch.release();
                 }
-                self.finger_host.clear();
-                self.ui.state.cancel();
-                self.dirty = true;
+                self.drop_touch();
             }
             _ => {}
         }
@@ -904,6 +913,8 @@ impl TouchHandler for App {
         self.serial = serial;
         if let Some(host) = self.host(&surface) {
             self.touch_time();
+            // Only the last finger counts. Those before it may be gone without a word.
+            self.finger_host.clear();
             self.finger_host.push((id, host));
             self.ui.state.mouse_left();
             self.ui.state.down(host, Some(id), x as f32, y as f32);
@@ -1108,6 +1119,8 @@ impl ForeignToplevelListHandler for App {
         _: ExtForeignToplevelHandleV1,
     ) {
         self.touch_time();
+        // It covers this surface.
+        self.drop_touch();
         self.ui.state.window_opened();
     }
 
