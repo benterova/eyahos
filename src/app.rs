@@ -23,6 +23,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
 pub const APP_ID: &str = "io.github.cosmic_ext.TabletShade";
+/// Owned on the session bus while the shade is on screen.
+const OPEN_NAME: &str = "io.github.cosmic_ext.TabletShade.Open";
+/// Changes that arrive this soon after one of ours are its echo.
+const ECHO: Duration = Duration::from_millis(500);
+/// Shortest time between two volume sounds, as in cosmic-osd.
+const SOUND_PAUSE: Duration = Duration::from_millis(125);
 
 /// Shared with the other parts of the tablet edition.
 const TABLET_CONFIG: &str = "io.github.cosmic_ext.Tablet";
@@ -148,7 +154,13 @@ pub enum Message {
     Brightness(i32),
     BrightnessReleased,
     Volume(u32),
+    VolumeReleased,
     ToggleMute,
+    /// A service refused the change. The states from before.
+    RadiosFailed {
+        wifi: Option<bool>,
+        bluetooth: Option<bool>,
+    },
     Activate(u32),
     Action(u32, String),
     Dismiss(u32),
@@ -248,6 +260,9 @@ pub struct Shade {
     brightness_sent: Option<Instant>,
     pub volume: Option<Volume>,
     volume_requests: Option<watch::Sender<Option<VolumeRequest>>>,
+    volume_sent: Option<Instant>,
+    volume_sound: Option<Instant>,
+    announced: Option<watch::Sender<bool>>,
     pub clock_24h: bool,
 
     applet: Option<NotificationsAppletProxy<'static>>,
@@ -302,6 +317,11 @@ fn spawn(program: &str, arguments: &[&str], token: Option<String>) {
     tokio::spawn(cosmic_launch::process::spawn(command));
 }
 
+/// Makes a change that is on screen already, and takes it back if it fails.
+fn or_undo(change: impl Future<Output = bool> + Send + 'static, undo: Message) -> Task<Message> {
+    cosmic::task::future(async move { if change.await { Message::Tick } else { undo } })
+}
+
 impl Shade {
     fn is_open(&self) -> bool {
         self.surface.is_some()
@@ -322,6 +342,7 @@ impl Shade {
 
         let id = SurfaceId::unique();
         self.surface = Some(id);
+        self.announce();
         get_layer_surface(SctkLayerSurfaceSettings {
             id,
             // Above full-screen apps.
@@ -339,9 +360,27 @@ impl Shade {
         self.power_menu = false;
         self.volume_requests = None;
         self.brightness_requests = None;
-        self.surface
-            .take()
-            .map_or_else(Task::none, destroy_layer_surface)
+        // The next value is the first one after opening, not a key press.
+        self.volume = None;
+        let surface = self.surface.take();
+        self.announce();
+        surface.map_or_else(Task::none, destroy_layer_surface)
+    }
+
+    fn announce(&self) {
+        if let Some(announced) = &self.announced {
+            announced.send_replace(self.is_open());
+        }
+    }
+
+    fn volume_sound(&mut self) {
+        if self
+            .volume_sound
+            .is_none_or(|at| at.elapsed() > SOUND_PAUSE)
+        {
+            self.volume_sound = Some(Instant::now());
+            system::play_volume_sound();
+        }
     }
 
     pub fn tile(&self, tile: Tile) -> TileState {
@@ -409,15 +448,20 @@ impl Shade {
                 radio.on
             })
         };
+        let state = |radio: &Option<Option<Radio>>| Some(radio.as_ref()?.as_ref()?.on);
+        let before = Message::RadiosFailed {
+            wifi: state(&self.wifi),
+            bluetooth: state(&self.bluetooth),
+        };
         match tile {
             Tile::Wifi => {
                 if let Some(on) = toggle(&mut self.wifi) {
-                    tokio::spawn(system::set_wifi(on));
+                    return or_undo(system::set_wifi(on), before);
                 }
             }
             Tile::Bluetooth => {
                 if let Some(on) = toggle(&mut self.bluetooth) {
-                    tokio::spawn(system::set_bluetooth(on));
+                    return or_undo(system::set_bluetooth(on), before);
                 }
             }
             Tile::AirplaneMode => {
@@ -430,7 +474,8 @@ impl Shade {
                         *present = true;
                     }
                 }
-                tokio::spawn(system::set_airplane_mode(on, present[0], present[1]));
+                let change = system::set_airplane_mode(on, present[0], present[1]);
+                return or_undo(change, before);
             }
             Tile::Tailscale => {
                 let Some(status) = &mut self.tailscale else {
@@ -478,7 +523,8 @@ impl Shade {
         }
     }
 
-    fn request_volume(&self, request: VolumeRequest) {
+    fn request_volume(&mut self, request: VolumeRequest) {
+        self.volume_sent = Some(Instant::now());
         if let Some(requests) = &self.volume_requests {
             requests.send_replace(Some(request));
         }
@@ -570,6 +616,9 @@ impl cosmic::Application for Shade {
             applet: None,
             notifications: Vec::new(),
             session_bus: None,
+            volume_sent: None,
+            volume_sound: None,
+            announced: None,
             panel: flags.panel,
         };
         let bus = cosmic::task::future(async {
@@ -705,6 +754,14 @@ impl cosmic::Application for Shade {
                 });
                 self.request_volume(VolumeRequest::Set(level));
             }
+            Message::VolumeReleased => self.volume_sound(),
+            Message::RadiosFailed { wifi, bluetooth } => {
+                for (radio, before) in [(&mut self.wifi, wifi), (&mut self.bluetooth, bluetooth)] {
+                    if let (Some(Some(radio)), Some(on)) = (radio, before) {
+                        radio.on = on;
+                    }
+                }
+            }
             Message::ToggleMute => {
                 if let Some(volume) = &mut self.volume {
                     volume.muted = !volume.muted;
@@ -754,9 +811,7 @@ impl cosmic::Application for Shade {
                 }
                 settings_daemon::Event::DisplayBrightness(level) => {
                     // Echoes of our own requests must not move the slider under the finger.
-                    let ours = self
-                        .brightness_sent
-                        .is_some_and(|at| at.elapsed().as_millis() < 500);
+                    let ours = self.brightness_sent.is_some_and(|at| at.elapsed() < ECHO);
                     if let Some(brightness) = &mut self.brightness
                         && !ours
                     {
@@ -766,11 +821,26 @@ impl cosmic::Application for Shade {
             },
             Message::VolumeEvent(event) => match event {
                 VolumeEvent::Ready(requests) => self.volume_requests = Some(requests),
-                VolumeEvent::Changed(volume) => self.volume = Some(volume),
+                VolumeEvent::Changed(volume) => {
+                    if self.volume_sent.is_some_and(|at| at.elapsed() < ECHO) {
+                        return Task::none();
+                    }
+                    // Without a value from before, this is the first one after opening.
+                    let changed = self.volume.is_some_and(|before| before != volume);
+                    self.volume = Some(volume);
+                    if changed && self.is_open() {
+                        // A volume key. cosmic-osd leaves the sound to the shade.
+                        self.volume_sound();
+                    }
+                }
                 VolumeEvent::Gone => self.volume = None,
             },
             Message::Notifications(event) => self.notification_event(event),
-            Message::SessionBus(bus) => self.session_bus = bus,
+            Message::SessionBus(bus) => {
+                self.announced = bus.clone().map(|bus| system::announce(bus, OPEN_NAME));
+                self.announce();
+                self.session_bus = bus;
+            }
         }
         Task::none()
     }

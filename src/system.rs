@@ -12,6 +12,7 @@ use cosmic::iced::stream;
 use cosmic_settings_audio_client::{self as audio, CosmicAudioProxy};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::process::Stdio;
 use std::time::Duration;
 use tokio::sync::{OnceCell, watch};
 use zbus::{
@@ -84,9 +85,9 @@ async fn set(
     interface: &str,
     property: &str,
     value: bool,
-) {
+) -> bool {
     let body = (interface, property, Variant::from(value));
-    call(bus, service, path, PROPERTIES, "Set", &body).await;
+    call(bus, service, path, PROPERTIES, "Set", &body).await
 }
 
 async fn call<B: zbus::export::serde::Serialize + DynamicType>(
@@ -96,12 +97,56 @@ async fn call<B: zbus::export::serde::Serialize + DynamicType>(
     interface: &str,
     method: &str,
     body: &B,
-) {
-    if let Err(err) = bus
-        .call_method(Some(service), path, Some(interface), method, body)
+) -> bool {
+    bus.call_method(Some(service), path, Some(interface), method, body)
         .await
-    {
-        tracing::error!("{service} {method}: {err}");
+        .inspect_err(|err| tracing::error!("{service} {method}: {err}"))
+        .is_ok()
+}
+
+/// Owns `name` on the session bus while the last value sent is true. cosmic-osd shows no popups
+/// then: this shade shows the same values. A crash gives the name back by itself.
+pub fn announce(bus: Connection, name: &'static str) -> watch::Sender<bool> {
+    let (sender, mut open) = watch::channel(false);
+    tokio::spawn(async move {
+        while open.changed().await.is_ok() {
+            let now = *open.borrow_and_update();
+            let result = if now {
+                bus.request_name(name).await
+            } else {
+                bus.release_name(name).await.map(drop)
+            };
+            if let Err(err) = result {
+                tracing::error!("{name}: {err}");
+            }
+        }
+    });
+    sender
+}
+
+/// The sound that cosmic-osd plays when a volume key is pressed.
+pub fn play_volume_sound() {
+    const SOUND: &str = "sounds/freedesktop/stereo/audio-volume-change.oga";
+    let dirs = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let Some(path) = std::env::split_paths(&dirs)
+        .map(|dir| dir.join(SOUND))
+        .find(|path| path.is_file())
+    else {
+        tracing::warn!("{SOUND} is not installed");
+        return;
+    };
+    let player = tokio::process::Command::new("pw-play")
+        .args(["--media-role", "Notification"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match player {
+        Ok(mut player) => _ = tokio::spawn(async move { player.wait().await }),
+        Err(err) => tracing::warn!("pw-play: {err}"),
     }
 }
 
@@ -274,17 +319,20 @@ async fn bluetooth(bus: &Connection) -> Option<Radio> {
     radio.map(|radio| Radio { connected, ..radio })
 }
 
-pub async fn set_wifi(on: bool) {
-    if let Some(bus) = bus().await {
-        set(&bus, NM, NM_PATH, NM, "WirelessEnabled", on).await;
+/// Returns whether the service accepted the change, like the two functions below.
+pub async fn set_wifi(on: bool) -> bool {
+    match bus().await {
+        Some(bus) => set(&bus, NM, NM_PATH, NM, "WirelessEnabled", on).await,
+        None => false,
     }
 }
 
-pub async fn set_bluetooth(on: bool) {
-    let Some(bus) = bus().await else { return };
+pub async fn set_bluetooth(on: bool) -> bool {
+    let Some(bus) = bus().await else { return false };
+    let mut done = false;
     for (path, interfaces) in bluez_objects(&bus).await.unwrap_or_default() {
         if interfaces.contains_key("org.bluez.Adapter1") {
-            set(
+            done |= set(
                 &bus,
                 BLUEZ,
                 path.as_str(),
@@ -295,19 +343,23 @@ pub async fn set_bluetooth(on: bool) {
             .await;
         }
     }
+    done
 }
 
 /// Airplane mode has the same meaning as in the network applet and cosmic-settings: all radios off.
-pub async fn set_airplane_mode(on: bool, wifi: bool, bluetooth: bool) {
-    if let Some(bus) = bus().await
-        && wifi
-    {
-        set(&bus, NM, NM_PATH, NM, "WirelessEnabled", !on).await;
-        set(&bus, NM, NM_PATH, NM, "WwanEnabled", !on).await;
+pub async fn set_airplane_mode(on: bool, wifi: bool, bluetooth: bool) -> bool {
+    let mut done = true;
+    if wifi {
+        done &= set_wifi(!on).await;
+        if let Some(bus) = bus().await {
+            // Most tablets have no mobile data, so this may fail.
+            set(&bus, NM, NM_PATH, NM, "WwanEnabled", !on).await;
+        }
     }
     if bluetooth {
-        set_bluetooth(!on).await;
+        done &= set_bluetooth(!on).await;
     }
+    done
 }
 
 pub async fn lock() {

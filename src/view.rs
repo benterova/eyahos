@@ -127,13 +127,13 @@ fn radius_round(theme: &Theme) -> [f32; 4] {
 }
 
 fn round_button<'a>(name: &str, message: Message) -> Element<'a, Message> {
-    button::custom(container(symbol(name, 24)).center(Length::Fill))
+    let button = button::custom(container(symbol(name, 24)).center(Length::Fill))
         .class(filled(plain, radius_round))
         .padding(0)
         .width(BUTTON)
         .height(BUTTON)
-        .on_press(message)
-        .into()
+        .on_press(message);
+    gesture(button).shrinks().into()
 }
 
 /// Lays out equally wide items in rows.
@@ -243,10 +243,15 @@ fn slider_class() -> theme::iced::Slider {
 fn slider_row<'a>(
     button: Element<'a, Message>,
     slider: Element<'a, Message>,
+    percent: u32,
 ) -> Element<'a, Message> {
-    row::with_capacity(2)
+    let percent = container(text::body(format!("{percent} %")))
+        .width(BUTTON)
+        .align_x(Alignment::End);
+    row::with_capacity(3)
         .push(button)
         .push(slider)
+        .push(percent)
         .spacing(GAP)
         .align_y(Alignment::Center)
         .into()
@@ -369,23 +374,26 @@ impl Shade {
         let landscape = size.width > size.height;
         let height = size.height - MARGIN_BOTTOM;
 
+        // The sliders stay outside the gesture: a finger on one may wander up.
+        let tiles = gesture(if self.power_menu {
+            self.power_tiles()
+        } else {
+            self.tiles()
+        })
+        .on_swipe_up(Message::Close);
         let controls = column::with_capacity(2)
-            .push(if self.power_menu {
-                self.power_tiles()
-            } else {
-                self.tiles()
-            })
+            .push(tiles)
             .push(self.sliders())
             .spacing(PADDING);
         let body: Element<_> = if landscape {
             row::with_capacity(2)
-                .push(gesture(controls.width(Length::FillPortion(6))).on_swipe_up(Message::Close))
+                .push(controls.width(Length::FillPortion(6)))
                 .push(container(self.notification_list()).width(Length::FillPortion(5)))
                 .spacing(PADDING)
                 .into()
         } else {
             column::with_capacity(2)
-                .push(gesture(controls).on_swipe_up(Message::Close))
+                .push(controls)
                 .push(self.notification_list())
                 .spacing(PADDING)
                 .into()
@@ -515,7 +523,8 @@ impl Shade {
                     .settings_page()
                     .map(|page| Message::Settings(Some(page))),
             };
-            tiles.push(gesture(face).on_long_press(page).into());
+            let face = gesture(face).on_long_press(page);
+            tiles.push(if enabled { face.shrinks() } else { face }.into());
         }
         grid(tiles, TILES_PER_ROW)
     }
@@ -583,8 +592,10 @@ impl Shade {
             .handle_width(HANDLE)
             .handle_height(HANDLE)
             .class(slider_class());
+            let percent = 100.0 * f64::from(brightness.level) / f64::from(brightness.max);
+            let percent = percent.round().clamp(0.0, 100.0) as u32;
             let mark = container(symbol("display-brightness-high-symbolic", 24)).center(BUTTON);
-            sliders = sliders.push(slider_row(mark.into(), slider.into()));
+            sliders = sliders.push(slider_row(mark.into(), slider.into(), percent));
         }
         if let Some(volume) = self.volume {
             let icon_name = match volume.level {
@@ -599,12 +610,13 @@ impl Shade {
                 volume.level.min(100)
             };
             let slider = widget::slider(0..=100u32, level, Message::Volume)
+                .on_release(Message::VolumeReleased)
                 .height(SLIDER_HEIGHT)
                 .handle_width(HANDLE)
                 .handle_height(HANDLE)
                 .class(slider_class());
             let mute = round_button(icon_name, Message::ToggleMute);
-            sliders = sliders.push(slider_row(mute, slider.into()));
+            sliders = sliders.push(slider_row(mute, slider.into(), level));
         }
         sliders.into()
     }

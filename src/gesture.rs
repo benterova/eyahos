@@ -6,8 +6,8 @@
 //! button under the finger does not fire as well. A mouse can do the same: a drag, or a right click for a long press.
 
 use cosmic::iced::core::{
-    Clipboard, Event, Layout, Length, Point, Rectangle, Shell, Size, Vector, Widget, layout, mouse,
-    overlay, renderer, touch,
+    Clipboard, Event, Layout, Length, Point, Rectangle, Renderer as _, Shell, Size, Transformation,
+    Vector, Widget, layout, mouse, overlay, renderer, touch,
     widget::{Operation, Tree, tree},
     window,
 };
@@ -18,6 +18,9 @@ const LONG_PRESS: Duration = Duration::from_millis(500);
 /// Movement below this still counts as holding still.
 const SLOP: f32 = 12.0;
 const SWIPE: f32 = 56.0;
+/// How much smaller the content gets under a finger, in logical pixels on each side.
+const SHRINK: f32 = 3.0;
+const SHRINK_TIME: Duration = Duration::from_millis(90);
 
 pub fn gesture<'a, Message: Clone + 'a>(
     content: impl Into<Element<'a, Message>>,
@@ -27,6 +30,7 @@ pub fn gesture<'a, Message: Clone + 'a>(
         on_long_press: None,
         on_swipe_up: None,
         on_swipe_sideways: None,
+        shrinks: false,
     }
 }
 
@@ -35,6 +39,7 @@ pub struct Gesture<'a, Message> {
     on_long_press: Option<Message>,
     on_swipe_up: Option<Message>,
     on_swipe_sideways: Option<Message>,
+    shrinks: bool,
 }
 
 impl<Message> Gesture<'_, Message> {
@@ -52,11 +57,30 @@ impl<Message> Gesture<'_, Message> {
         self.on_swipe_sideways = Some(message);
         self
     }
+
+    /// Shrink the content a little while it is pressed.
+    pub fn shrinks(mut self) -> Self {
+        self.shrinks = true;
+        self
+    }
 }
 
 #[derive(Default)]
 struct State {
     press: Option<Press>,
+    /// Whether the content is drawn as pressed, and since when.
+    down: bool,
+    changed: Option<Instant>,
+}
+
+impl State {
+    /// 0 is the normal size, 1 is pressed.
+    fn depth(&self, now: Instant) -> f32 {
+        let moved = self.changed.map_or(1.0, |at| {
+            (now.saturating_duration_since(at).as_secs_f32() / SHRINK_TIME.as_secs_f32()).min(1.0)
+        });
+        if self.down { moved } else { 1.0 - moved }
+    }
 }
 
 struct Press {
@@ -221,6 +245,24 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Gesture<'_, Message> {
         if recognized.is_some() {
             state.press = None;
         }
+        if self.shrinks {
+            let now = Instant::now();
+            let down = state.press.as_ref().is_some_and(|press| !press.moved);
+            if down != state.down {
+                // A quick tap turns around on the way, so continue from there.
+                let depth = state.depth(now);
+                let done = if down { depth } else { 1.0 - depth };
+                state.down = down;
+                state.changed = now.checked_sub(SHRINK_TIME.mul_f32(done));
+                shell.request_redraw();
+            } else if matches!(event, Event::Window(window::Event::RedrawRequested(_)))
+                && state
+                    .changed
+                    .is_some_and(|at| now.duration_since(at) < SHRINK_TIME)
+            {
+                shell.request_redraw();
+            }
+        }
 
         let mut forward = |event: &Event, shell: &mut Shell<'_, Message>| {
             self.content.as_widget_mut().update(
@@ -279,14 +321,33 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Gesture<'_, Message> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            viewport,
+        let bounds = layout.bounds();
+        let depth = if self.shrinks {
+            tree.state.downcast_ref::<State>().depth(Instant::now())
+        } else {
+            0.0
+        };
+        let draw = |renderer: &mut Renderer| {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                layout,
+                cursor,
+                viewport,
+            );
+        };
+        if depth == 0.0 || bounds.width <= 0.0 {
+            return draw(renderer);
+        }
+        // The same number of pixels for a small button and a wide tile.
+        let scale = 1.0 - 2.0 * SHRINK * depth / bounds.width.min(4.0 * bounds.height);
+        let center = bounds.center();
+        renderer.with_transformation(
+            Transformation::translate(center.x * (1.0 - scale), center.y * (1.0 - scale))
+                * Transformation::scale(scale),
+            draw,
         );
     }
 
