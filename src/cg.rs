@@ -72,18 +72,34 @@ pub fn oom_hint(dir: &Path, avoid: bool) {
     }
 }
 
+/// Only for the thread that calls it.
+pub fn lowest_priority() {
+    // SAFETY: both calls take and return plain numbers.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::syscall(libc::SYS_gettid) as u32, 19) };
+}
+
 /// Asks the kernel to move unused memory of a hidden application to compressed swap. Runs in its own thread at low priority.
-pub fn reclaim(dir: &Path, percent: u64) {
+/// With `graphics`, its pictures and textures first become memory that can be swapped, see `memory::release_graphics`.
+pub fn reclaim(dir: &Path, percent: u64, graphics: bool) {
     let dir = dir.to_path_buf();
     std::thread::spawn(move || {
-        unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::syscall(libc::SYS_gettid) as u32, 19) };
+        lowest_priority();
+        if graphics {
+            // Not all of it: a buffer that the desktop still shows, for example in the overview, is among the newest.
+            crate::memory::release_graphics(crate::memory::graphics_of(&dir) / 4 * 3)
+        }
         let Ok(cur) = std::fs::read_to_string(dir.join("memory.current")).unwrap_or_default().trim().parse::<u64>() else { return };
         // Small steps, so that it can stop early when the application comes back to the front.
         let mut left = cur * percent / 100;
         while left > 0 && std::fs::read_to_string(dir.join("cpu.uclamp.max")).is_ok_and(|m| m.trim() != "max") {
             let step = left.min(16 << 20);
-            if std::fs::write(dir.join("memory.reclaim"), step.to_string()).is_err() {
-                break;
+            // Program code stays: reading it again from storage takes longer than unpacking memory. Older kernels do not know
+            // the second word and get the plain request.
+            let f = dir.join("memory.reclaim");
+            match std::fs::write(&f, format!("{step} swappiness=max")) {
+                Err(e) if e.raw_os_error() == Some(libc::EINVAL) && std::fs::write(&f, step.to_string()).is_ok() => {}
+                Err(_) => break,
+                Ok(()) => {}
             }
             left -= step;
         }
@@ -95,6 +111,7 @@ pub fn reset(uid: u32) {
     gpu_floor(None);
     idle_governor("menu");
     crate::screen::restore(uid);
+    crate::memory::reset();
     let app = apps::app_slice(uid);
     let sessions = app.ancestors().nth(2).map(apps::children).unwrap_or_default();
     let leaves = apps::children(&app).into_iter().chain(apps::leaves(uid)).chain([apps::session_slice(uid)]).chain(sessions.into_iter().filter(|p| p.extension().is_some_and(|e| e == "scope")));

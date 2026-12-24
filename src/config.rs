@@ -32,6 +32,10 @@ pub struct Config {
     pub reclaim_after: u64,
     pub reclaim_percent: u64,
     pub reclaim_below: u64,
+    /// The buffers of the graphics driver count as well when a hidden application gives memory back.
+    pub reclaim_graphics: bool,
+    /// Seconds after which a browser tab in the background is compressed, also below `reclaim_below`. 0 turns it off.
+    pub tabs_after: u64,
     /// Names of applications that are stopped while hidden. They receive no messages then.
     pub freeze: Vec<String>,
 }
@@ -41,7 +45,7 @@ impl Config {
         let mut c = Config {
             uid: 1000, shell_weight: 1000, top_weight: 800, hidden_weight: 10, hidden_clamp: 40, base_shell: 0, boost_shell: 30, boost_top: 60,
             boost_touch_ms: 800, boost_start_ms: 3000, boost_wake_latency: 100, boost_gpu_mhz: 0, idle_governor: "teo".into(), adapt: true, video_refresh: 0, saver_below: 15, shell_memory_low: 200, top_memory_low: 800,
-            reclaim_after: 0, reclaim_percent: 50, reclaim_below: 900, freeze: vec![],
+            reclaim_after: 0, reclaim_percent: 50, reclaim_below: 900, reclaim_graphics: false, tabs_after: 60, freeze: vec![],
         };
         let text = std::fs::read_to_string(std::env::var("FOREGROUND_CONF").as_deref().unwrap_or("/etc/foreground.conf")).unwrap_or_default();
         for l in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
@@ -83,6 +87,8 @@ impl Config {
                 "reclaim_after" => c.reclaim_after = n,
                 "reclaim_percent" => c.reclaim_percent = pct,
                 "reclaim_below" => c.reclaim_below = n,
+                "reclaim_graphics" => c.reclaim_graphics = n != 0,
+                "tabs_after" => c.tabs_after = n,
                 _ => eprintln!("unknown setting: {k}"),
             }
         }

@@ -11,6 +11,7 @@ mod config;
 mod control;
 mod ctl;
 mod engine;
+mod memory;
 mod screen;
 mod sense;
 mod store;
@@ -58,6 +59,7 @@ struct Daemon {
     starting: HashMap<PathBuf, Instant>,
     stale: bool,
     verbose: bool,
+    tabs: memory::Tabs,
 }
 
 impl Daemon {
@@ -195,6 +197,30 @@ impl Daemon {
         }
     }
 
+    /// Looks after browser tabs in the background: they are the first to go when nothing else helps, and after a while their
+    /// memory is compressed. Returns when the next tab is due.
+    fn tabs(&mut self, now: Instant) -> Option<Instant> {
+        // Not while the finger is on the screen; the end of the boost comes back here.
+        if self.cfg.tabs_after == 0 || self.engine.boosted() {
+            return None;
+        }
+        if !self.tabs.due(now) {
+            self.tabs.later();
+            return self.tabs.wake;
+        }
+        let calls = calling(&self.groups, self.sounding.iter().chain(&self.faded));
+        let found = memory::background(self.applied.keys().filter(|p| p.extension().is_some_and(|e| e != "slice") && !calls.contains(*p)));
+        let short = sys::mem_available_mb() < self.cfg.reclaim_below;
+        let t = self.tabs.look(now, &found, Duration::from_secs(self.cfg.tabs_after), short);
+        t.ready.iter().for_each(|id| memory::expendable(*id, true));
+        t.left.iter().for_each(|id| memory::expendable(*id, false));
+        if self.verbose && !t.ready.is_empty() {
+            println!("compress tabs {:?}", t.ready)
+        }
+        memory::compress(t.ready);
+        self.tabs.wake
+    }
+
     /// Does what is due and returns the time until the next thing to do, if there is any.
     fn timers(&mut self) -> Option<Duration> {
         let now = Instant::now();
@@ -232,15 +258,28 @@ impl Daemon {
                     if self.verbose {
                         println!("reclaim {}", p.display())
                     }
-                    cg::reclaim(p, self.cfg.reclaim_percent)
+                    cg::reclaim(p, self.cfg.reclaim_percent, self.cfg.reclaim_graphics)
                 }
             }
         }
+        next.extend(self.tabs(now));
         if self.stale {
             return Some(Duration::ZERO);
         }
         next.into_iter().min().map(|n| n.saturating_duration_since(now))
     }
+}
+
+/// The groups of applications that record sound, for example in a call. Which of a browser's pages does it is not known here,
+/// so all of them are left alone. An unknown program: every application is left alone until it ends.
+fn calling<'a>(groups: &[Group], streams: impl Iterator<Item = &'a audio::Stream>) -> HashSet<PathBuf> {
+    let mut out = HashSet::new();
+    for s in streams.filter(|s| s.capture) {
+        let found = apps::find_stream(groups, s);
+        let all = found.is_empty();
+        out.extend(groups.iter().enumerate().filter(|(i, _)| all || found.contains(i)).flat_map(|(_, g)| g.paths.iter().cloned()));
+    }
+    out
 }
 
 fn main() {
@@ -263,7 +302,7 @@ fn main() {
     let control = ctl::listen();
     let engine = engine::Engine::new(Config::load(), arg == "-v");
     let mut d = Daemon {
-        cfg, engine, groups: vec![], applied: HashMap::new(), known: HashSet::new(), sounding: vec![], faded: vec![], faded_until: None, seen: HashSet::new(), starting: HashMap::new(), stale: true, verbose: arg == "-v",
+        cfg, engine, groups: vec![], applied: HashMap::new(), known: HashSet::new(), sounding: vec![], faded: vec![], faded_until: None, seen: HashSet::new(), starting: HashMap::new(), stale: true, verbose: arg == "-v", tabs: Default::default(),
     };
     cg::enable_cpu(d.cfg.uid);
     d.known = apps::leaves(d.cfg.uid).into_iter().collect();
@@ -366,4 +405,21 @@ fn main() {
         }
     }
     cg::reset(d.cfg.uid);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_protects_the_whole_browser() {
+        let g = |path: &str, pid: u32| Group::for_test(path, pid);
+        let groups = [g("/a/brave", 10), g("/a/electron", 20)];
+        let s = |pid: u32, capture| audio::Stream { pids: vec![pid], capture, ..Default::default() };
+        let paths = |v: &[&str]| v.iter().map(PathBuf::from).collect::<HashSet<_>>();
+        assert_eq!(calling(&groups, [s(10, true)].iter()), paths(&["/a/brave"]));
+        // Playing alone does not count: the browser itself keeps the priority of a page that is heard.
+        assert_eq!(calling(&groups, [s(10, false)].iter()), paths(&[]));
+        assert_eq!(calling(&groups, [s(99, true)].iter()), paths(&["/a/brave", "/a/electron"]));
+    }
 }

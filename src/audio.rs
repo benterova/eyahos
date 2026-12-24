@@ -16,6 +16,8 @@ pub struct Stream {
     pub pids: Vec<u32>,
     pub binary: String,
     pub app_id: String,
+    /// Records, for example in a call.
+    pub capture: bool,
 }
 
 /// Returns a pipe that becomes readable when a new list is in the channel.
@@ -88,7 +90,7 @@ fn session(tx: &Sender<Vec<Stream>>, w: &File) -> Result<(), pw::Error> {
                     if let Some(props) = i.props().filter(|p| p.get("media.class").is_some()) {
                         let get = |k| props.get(k).unwrap_or_default();
                         let client = clients.borrow().get(&get("client.id").parse().unwrap_or(0)).cloned().unwrap_or_default();
-                        *s = Stream { pids: vec![client.0], binary: get("application.process.binary").into(), app_id: get("pipewire.access.portal.app_id").into() };
+                        *s = Stream { pids: vec![client.0], binary: get("application.process.binary").into(), app_id: get("pipewire.access.portal.app_id").into(), capture: get("media.class").starts_with("Stream/Input") };
                         s.pids.extend(get("application.process.id").parse::<u32>());
                         if s.app_id.is_empty() {
                             s.app_id = client.1

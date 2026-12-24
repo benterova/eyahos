@@ -100,6 +100,15 @@ windows are busy (80 % and 40 % of a core, plus an animation). Medians, with the
 Not measured yet: sound under load with a real call, a restart of the desktop while it runs, and long use.
 `reclaim_after` is off because it showed no clear gain. `boost_gpu_mhz` helps once the boost lasts as long as a flick, see PERFORMANCE.md.
 
+## Memory of background tabs and hidden applications
+
+`src/memory.rs`. Tabs are on by default (`tabs_after = 60`), `reclaim_after` and `reclaim_graphics` are off. Why, and what was measured: `MEMORY-PLAN.md`.
+
+- A browser lowers the priority of the page processes that nobody sees or hears, if it may raise it again. Those are compressed once after `tabs_after` seconds, and are the first to end when memory runs out.
+- Left alone: the page in front, pages in view or heard (the browser keeps their priority), all pages while the browser records sound, pages with a call or sound of their own even if it is silent (seen in the names of their threads), and pages that use more than 3 % of a core.
+- It looks at most every 20 seconds and only after a touch. One timer per tab runs while memory is short, none at rest.
+- `reclaim_graphics` asks the graphics driver, through its debugging file `shrink`, to give up the buffers that were not used for the longest time. The kernel does the same by itself when memory is short, but not for a single group.
+
 ## Install
 
     ./build.sh                  # on the PC, needs the Docker image cosmic-tab-cross

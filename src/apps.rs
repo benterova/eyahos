@@ -16,6 +16,13 @@ pub struct Group {
     names: Vec<String>,
 }
 
+#[cfg(test)]
+impl Group {
+    pub fn for_test(path: &str, pid: u32) -> Self {
+        Group { paths: vec![path.into()], pids: vec![pid], names: vec![] }
+    }
+}
+
 pub fn app_slice(uid: u32) -> PathBuf {
     format!("{ROOT}/user.slice/user-{uid}.slice/user@{uid}.service/app.slice").into()
 }
@@ -224,7 +231,7 @@ mod tests {
     fn sound() {
         let mut l = [g(&["org.chromium.Chromium", "brave"]), g(&["flatpak-com.github.IsmaelMartinez.teams_for_linux", "bwrap", "teams-for-linux"])];
         l[0].pids = vec![50, 51];
-        let s = |pid, binary: &str, app_id: &str| crate::audio::Stream { pids: vec![9, pid], binary: binary.into(), app_id: app_id.into() };
+        let s = |pid, binary: &str, app_id: &str| crate::audio::Stream { pids: vec![9, pid], binary: binary.into(), app_id: app_id.into(), capture: false };
         assert_eq!(find_stream(&l, &s(51, "brave", "")), [0]);
         assert_eq!(find_stream(&l, &s(51, "teams-for-linux", "")), [1]);
         assert_eq!(find_stream(&l, &s(51, "electron", "com.github.IsmaelMartinez.teams_for_linux")), [1]);
