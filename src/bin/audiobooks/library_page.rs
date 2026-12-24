@@ -321,6 +321,9 @@ impl App {
             .push(widget::space::horizontal())
             .push(labeled(Some(Symbol::Merge), "Merge into one", flat(0.10, TOUCH / 2.0), (count > 1).then_some(Message::MergeSelected)))
             .push(labeled(Some(Symbol::Hide), "Hide", flat(0.10, TOUCH / 2.0), (count > 0).then_some(Message::HideSelected)));
+        // One book alone has a menu.
+        let one = self.selecting.as_deref().and_then(|ids| if let [id] = ids { Some(id.clone()) } else { None });
+        let row = row.push(labeled(Some(Symbol::More), "More", flat(0.10, TOUCH / 2.0), one.map(|id| Message::Show(Sheet::Book(id)))));
         container(row).padding([10.0, self.margin()]).width(Length::Fill).class(raised([0.0; 4])).into()
     }
 

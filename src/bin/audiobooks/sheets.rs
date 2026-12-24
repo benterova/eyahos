@@ -3,7 +3,7 @@
 //! What comes up from the bottom, and the pages that change a book.
 
 use crate::icons::Symbol;
-use crate::style::{RADIUS, TOUCH, accent_text, card, choice, clock, cover, duration, entry, faint_text, flat, labeled, lines, page, raised, round, segment, slider_class, strong, top_bar};
+use crate::style::{RADIUS, TOUCH, accent_text, card, choice, clock, cover, duration, entry, faint_text, flat, labeled, large_cover, lines, page, raised, round, segment, slider_class, strong, top_bar};
 use crate::{App, Field, Message, Page, Sheet};
 use audiobooks::audio::engine::{MAX_BOOST, MAX_SPEED, MIN_SPEED};
 use audiobooks::protocol::{Command, Sleep, chapter_range, chapter_title, now_ms};
@@ -235,7 +235,7 @@ impl App {
             .push(labeled(None, "Use what the files say", flat(0.08, TOUCH / 2.0), Some(Message::ResetEdit)));
 
         let side = if is_wide { 280.0 } else { 200.0 };
-        let mut art = widget::column::with_capacity(4).spacing(14).align_x(Alignment::Center).push(cover(self.covers.get(&book.id).map(|cover| cover.large.as_path()), side, 12.0, 1.0));
+        let mut art = widget::column::with_capacity(4).spacing(14).align_x(Alignment::Center).push(large_cover(self.covers.get(&book.id).map(|cover| cover.large.as_path()), side, 12.0));
         if !edit.pictures.is_empty() {
             let mut row = widget::row::with_capacity(edit.pictures.len()).spacing(8);
             for path in &edit.pictures {

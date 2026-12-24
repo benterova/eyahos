@@ -3,7 +3,7 @@
 //! The large player.
 
 use crate::icons::Symbol;
-use crate::style::{TOUCH, clock, cover, duration, faint_text, flat, labeled, line, lines, round, slider_class, strong, tinted};
+use crate::style::{TOUCH, clock, large_cover, duration, faint_text, flat, labeled, line, lines, round, slider_class, strong, tinted};
 use crate::{App, Message, Sheet};
 use audiobooks::media::Problem;
 use audiobooks::protocol::{Command, Sleep, chapter_title, now_ms};
@@ -120,13 +120,13 @@ impl App {
 
         let body: Element<'_, Message> = if is_wide {
             let side = (height - if is_low { 90.0 } else { 170.0 }).min(width * 0.42).min(560.0);
-            widget::row::with_capacity(2).align_y(Alignment::Center).height(Length::Fill).push(container(cover(picture, side, 14.0, 1.0)).center_x(Length::FillPortion(1))).push(container(controls).center_x(Length::FillPortion(1)).padding([0, 40, 24, 8])).into()
+            widget::row::with_capacity(2).align_y(Alignment::Center).height(Length::Fill).push(container(large_cover(picture, side, 14.0)).center_x(Length::FillPortion(1))).push(container(controls).center_x(Length::FillPortion(1)).padding([0, 40, 24, 8])).into()
         } else {
             // What the controls need stays free.
             let side = (height - 560.0).min(width - 72.0).clamp(0.0, 560.0);
             let mut column = widget::column::with_capacity(5).align_x(Alignment::Center).push(widget::space::vertical());
             if side > 90.0 {
-                column = column.push(cover(picture, side, 14.0, 1.0)).push(widget::space::vertical());
+                column = column.push(large_cover(picture, side, 14.0)).push(widget::space::vertical());
             }
             container(column.push(controls).push(widget::space::vertical())).center_x(Length::Fill).padding([0, 28, 16, 28]).height(Length::Fill).into()
         };

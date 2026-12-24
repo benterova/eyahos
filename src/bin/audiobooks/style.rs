@@ -183,15 +183,23 @@ pub fn raised(radius: [f32; 4]) -> theme::Container<'static> {
     })
 }
 
-/// A cover with round corners, on a quiet plane until the picture is there
-pub fn cover<'a>(path: Option<&Path>, side: f32, radius: f32, fade: f32) -> Element<'a, Message> {
+fn picture<'a>(path: Option<&Path>, side: f32, radius: f32, fade: f32) -> container::Container<'a, Message, Theme, cosmic::Renderer> {
     let inner: Element<'a, Message> = match path {
         Some(path) => widget::image(widget::image::Handle::from_path(path)).content_fit(ContentFit::Contain).border_radius([radius; 4]).opacity(fade).width(Length::Shrink).height(Length::Shrink).into(),
         None => Symbol::Headphones.icon((side * 0.35) as u16).into(),
     };
-    let frame = container(inner).center(side);
-    // Small pictures that are not square lie on a plane, so that all covers in a row have the same shape.
-    if path.is_some() && side > 240.0 { frame.into() } else { frame.class(card(radius)).into() }
+    container(inner).center(side)
+}
+
+/// A cover with round corners on a quiet plane, so that all covers in a row have the same shape
+pub fn cover<'a>(path: Option<&Path>, side: f32, radius: f32, fade: f32) -> Element<'a, Message> {
+    picture(path, side, radius, fade).class(card(radius)).into()
+}
+
+/// A cover that stands alone. The plane is only there until the picture is.
+pub fn large_cover<'a>(path: Option<&Path>, side: f32, radius: f32) -> Element<'a, Message> {
+    let frame = picture(path, side, radius, 1.0);
+    if path.is_some() { frame.into() } else { frame.class(card(radius)).into() }
 }
 
 /// A slider with a round handle that is easy to grab. Its rail is thick, because nothing else shows the position.

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Audiobooks
+Comment=Collect audiobooks and listen to them
+Exec=/usr/local/bin/audiobooks
+Icon=io.github.cosmic_ext.Audiobooks
+Terminal=false
+StartupNotify=true
+Categories=AudioVideo;Audio;Player;
+Keywords=Audiobook;Book;Listen;Library;m4b;
+X-SingleMainWindow=true
