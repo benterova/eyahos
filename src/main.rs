@@ -11,6 +11,7 @@ mod config;
 mod control;
 mod ctl;
 mod engine;
+mod hide;
 mod memory;
 mod screen;
 mod sense;
@@ -28,7 +29,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Class {
+pub enum Class {
     /// The window in front.
     Top,
     /// Seen or heard, but not in front.
@@ -39,8 +40,7 @@ enum Class {
 
 struct Applied {
     class: Class,
-    since: Instant,
-    reclaimed: bool,
+    hidden: hide::Clock,
 }
 
 struct Daemon {
@@ -141,7 +141,9 @@ impl Daemon {
         for (p, c) in best {
             if self.applied.get(&p).is_none_or(|a| a.class != c) {
                 self.apply(&p, c);
-                self.applied.insert(p, Applied { class: c, since: Instant::now(), reclaimed: false });
+                let a = self.applied.entry(p).or_insert(Applied { class: c, hidden: Default::default() });
+                a.class = c;
+                a.hidden.change(c, Instant::now());
             }
         }
     }
@@ -193,7 +195,7 @@ impl Daemon {
         self.apply_help();
         for p in new {
             self.apply(&p, Class::Top);
-            self.applied.insert(p, Applied { class: Class::Top, since: Instant::now(), reclaimed: false });
+            self.applied.insert(p, Applied { class: Class::Top, hidden: Default::default() });
         }
     }
 
@@ -242,11 +244,15 @@ impl Daemon {
         next.extend(self.starting.values());
         // Not while the finger is on the screen; the end of the boost comes back here.
         if !self.engine.boosted() && (self.cfg.reclaim_after > 0 || !self.cfg.freeze.is_empty()) {
-            let low = self.cfg.reclaim_after > 0 && sys::mem_available_mb() < self.cfg.reclaim_below;
+            let free = sys::mem_available_mb();
+            let low = self.cfg.reclaim_after > 0 && free < self.cfg.reclaim_below;
+            let urgent = free < self.cfg.reclaim_below / 2;
             let after = Duration::from_secs(self.cfg.reclaim_after.max(10));
-            for (p, a) in self.applied.iter_mut().filter(|(_, a)| a.class == Class::Hidden && !a.reclaimed) {
-                if a.since + after > now {
-                    next.push(a.since + after);
+            for (p, a) in self.applied.iter_mut().filter(|(_, a)| a.class == Class::Hidden) {
+                let Some(due) = a.hidden.due(after, urgent) else { continue };
+                if due > now {
+                    // Nobody is woken for the second time; the next touch comes by here.
+                    next.extend(a.hidden.first().then_some(due));
                     continue;
                 }
                 if self.cfg.freeze.iter().any(|f| p.to_string_lossy().contains(f.as_str())) {
@@ -254,7 +260,7 @@ impl Daemon {
                 }
                 // With enough free memory this is asked again at the next event.
                 if low && p.extension().is_some_and(|e| e != "slice") {
-                    a.reclaimed = true;
+                    a.hidden.done(now);
                     if self.verbose {
                         println!("reclaim {}", p.display())
                     }

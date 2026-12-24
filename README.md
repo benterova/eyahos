@@ -107,6 +107,7 @@ Not measured yet: sound under load with a real call, a restart of the desktop wh
 - A browser lowers the priority of the page processes that nobody sees or hears, if it may raise it again. Those are compressed once after `tabs_after` seconds, and are the first to end when memory runs out.
 - Left alone: the page in front, pages in view or heard (the browser keeps their priority), all pages while the browser records sound, pages with a call or sound of their own even if it is silent (seen in the names of their threads), and pages that use more than 3 % of a core.
 - It looks at most every 20 seconds and only after a touch. One timer per tab runs while memory is short, none at rest.
+- Hidden applications (`reclaim_after`, `src/hide.rs`): a visit to the overview, up to 20 s, does not restart the clock and does not compress anything again. An application that comes back to the front within 5 minutes after it was compressed waits twice as long the next time, up to 8 times, unless less than half of `reclaim_below` is available. What stays hidden is compressed again after 10 minutes at the earliest.
 - `reclaim_graphics` asks the graphics driver, through its debugging file `shrink`, to give up the buffers that were not used for the longest time. The kernel does the same by itself when memory is short, but not for a single group.
 
 ## Install
