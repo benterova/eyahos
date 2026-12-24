@@ -4,6 +4,7 @@ mod app;
 mod apps;
 mod cover;
 mod deck;
+mod dismiss;
 mod gesture;
 mod localize;
 mod media;

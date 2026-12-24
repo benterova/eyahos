@@ -2,6 +2,7 @@
 
 use crate::app::{Message, PowerAction, Shade, Tile, TileState};
 use crate::deck::Message as Deck;
+use crate::dismiss::dismiss;
 use crate::fl;
 use crate::gesture::gesture;
 use crate::media::{Media, time};
@@ -381,7 +382,7 @@ fn notification_card(notification: &Notification) -> Element<'_, Message> {
     }
 
     let card = container(card).width(Length::Fill).class(card_class());
-    gesture(card).on_swipe_sideways(Message::Dismiss(id)).into()
+    gesture(card).into()
 }
 
 /// A round button of the media card. It is grey if the player cannot do this.
@@ -893,16 +894,15 @@ impl Shade {
             .push(widget::space::horizontal().width(Length::Fill))
             .push(clear)
             .align_y(Alignment::Center);
-        let cards = self.notifications.iter().map(notification_card);
+        let cards = self.notifications.iter().map(|notification| {
+            let leaves = self.leaving.contains(&notification.id);
+            (notification.id, leaves, notification_card(notification))
+        });
+        let cards = dismiss(cards, self.motion, Message::Dismiss, Message::Gone);
         column::with_capacity(2)
             .push(title)
             .push(
-                scrollable(
-                    column::with_children(cards)
-                        .spacing(GAP)
-                        .width(Length::Fill),
-                )
-                .spacing(4),
+                scrollable(cards).spacing(4),
             )
             .spacing(GAP)
             .into()

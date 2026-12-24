@@ -169,6 +169,8 @@ pub enum Message {
     Activate(u32),
     Action(u32, String),
     Dismiss(u32),
+    /// The card of this notification has left the screen.
+    Gone(u32),
     ClearNotifications,
     Tick,
     System(system::Event),
@@ -278,6 +280,8 @@ pub struct Shade {
 
     applet: Option<NotificationsAppletProxy<'static>>,
     pub notifications: Vec<Notification>,
+    /// Closed notifications whose cards are still on their way out.
+    pub leaving: Vec<u32>,
     pub media: Deck,
     session_bus: Option<zbus::Connection>,
     panel: bool,
@@ -381,6 +385,8 @@ impl Shade {
         // The next value is the first one after opening, not a key press.
         self.volume = None;
         self.media.close();
+        let leaving = std::mem::take(&mut self.leaving);
+        self.notifications.retain(|n| !leaving.contains(&n.id));
         let surface = self.surface.take();
         self.announce();
         surface.map_or_else(Task::none, destroy_layer_surface)
@@ -572,13 +578,26 @@ impl Shade {
         }
     }
 
+    /// Takes notifications off the list. If the user can see them, their cards leave first.
+    fn remove(&mut self, ids: &[u32]) {
+        if !self.is_open() || !self.motion {
+            return self.notifications.retain(|n| !ids.contains(&n.id));
+        }
+        for id in ids {
+            if !self.leaving.contains(id) && self.notifications.iter().any(|n| n.id == *id) {
+                self.leaving.push(*id);
+            }
+        }
+    }
+
     fn notification_event(&mut self, event: notifications::Event) {
         match event {
             notifications::Event::Connected(applet) => self.applet = Some(applet),
             notifications::Event::New(notification) => {
+                self.leaving.retain(|id| *id != notification.id);
                 notifications::insert(&mut self.notifications, *notification);
             }
-            notifications::Event::Closed(id) => self.notifications.retain(|n| n.id != id),
+            notifications::Event::Closed(id) => self.remove(&[id]),
             notifications::Event::Disconnected => {
                 self.applet = None;
                 if self.panel {
@@ -635,6 +654,7 @@ impl cosmic::Application for Shade {
             motion: true,
             applet: None,
             notifications: Vec::new(),
+            leaving: Vec::new(),
             media: Deck::default(),
             session_bus: None,
             volume_sent: None,
@@ -808,11 +828,16 @@ impl cosmic::Application for Shade {
             }
             Message::Action(id, action) => return self.invoke(id, action),
             Message::Dismiss(id) => {
-                self.notifications.retain(|n| n.id != id);
+                self.remove(&[id]);
                 tokio::spawn(notifications::close(vec![id]));
             }
+            Message::Gone(id) => {
+                self.leaving.retain(|leaving| *leaving != id);
+                self.notifications.retain(|n| n.id != id);
+            }
             Message::ClearNotifications => {
-                let ids = self.notifications.drain(..).map(|n| n.id).collect();
+                let ids: Vec<_> = self.notifications.iter().map(|n| n.id).collect();
+                self.remove(&ids);
                 tokio::spawn(notifications::close(ids));
             }
             Message::Tick => {}

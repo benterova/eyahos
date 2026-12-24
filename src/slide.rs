@@ -164,18 +164,6 @@ impl Motion {
         self.stepped = None;
     }
 
-    /// What a finger wanted that moved by `dx` and let go with this speed, in pixels: 1 is the next card.
-    fn wanted(dx: f32, speed: f32, width: f32) -> i32 {
-        let far = dx.abs() > FAR.min(FAR_PART * width);
-        let step = if speed.abs() > FLICK {
-            // Back again means that nothing was wanted.
-            dx.abs() > SLOP && speed.signum() == dx.signum()
-        } else {
-            far
-        };
-        if step { -dx.signum() as i32 } else { 0 }
-    }
-
     /// Advances to this time. The spring is solved exactly, so late frames do not change the way.
     fn step(&mut self, now: Instant, width: f32) {
         const OMEGA: f32 = 19.0;
@@ -214,20 +202,50 @@ impl Motion {
     }
 }
 
-struct Finger {
-    id: Option<touch::Finger>,
-    start: Point,
-    /// Where card 0 was when the finger took hold of it.
-    from: f32,
+/// What a finger wanted that moved by `dx` and let go with this speed, in pixels: 1 is the next card.
+pub fn wanted(dx: f32, speed: f32, width: f32) -> i32 {
+    let far = dx.abs() > FAR.min(FAR_PART * width);
+    let step = if speed.abs() > FLICK {
+        // Back again means that nothing was wanted.
+        dx.abs() > SLOP && speed.signum() == dx.signum()
+    } else {
+        far
+    };
+    if step { -dx.signum() as i32 } else { 0 }
+}
+
+pub struct Finger {
+    pub id: Option<touch::Finger>,
+    pub start: Point,
+    /// Where the card was when the finger took hold of it.
+    pub from: f32,
     /// `None` until it is clear whether it goes sideways.
-    sideways: Option<bool>,
+    pub sideways: Option<bool>,
     /// The card was still on its way, so this is no tap.
     caught: bool,
     recent: VecDeque<(Instant, f32)>,
 }
 
 impl Finger {
-    fn at(&mut self, now: Instant, x: f32) {
+    pub fn new(id: Option<touch::Finger>, start: Point, from: f32, now: Instant) -> Self {
+        Self {
+            id,
+            start,
+            from,
+            sideways: None,
+            caught: false,
+            recent: VecDeque::from([(now, start.x)]),
+        }
+    }
+
+    /// How far it moved to the side.
+    pub fn way(&self) -> f32 {
+        self.recent
+            .back()
+            .map_or(0.0, |last| last.1 - self.start.x)
+    }
+
+    pub fn at(&mut self, now: Instant, x: f32) {
         self.recent.push_back((now, x));
         while self.recent.len() > 2 && now.duration_since(self.recent[0].0) > RECENT {
             self.recent.pop_front();
@@ -235,7 +253,7 @@ impl Finger {
     }
 
     /// In pixels per second. A finger that stopped before it was lifted has none.
-    fn speed(&self, now: Instant) -> f32 {
+    pub fn speed(&self, now: Instant) -> f32 {
         let (Some(first), Some(last)) = (self.recent.front(), self.recent.back()) else {
             return 0.0;
         };
@@ -328,12 +346,8 @@ impl<Message: Clone> Slide<'_, Message> {
                     motion.moving = false;
                 }
                 *finger = Some(Finger {
-                    id,
-                    start,
-                    from: motion.pos,
-                    sideways: None,
                     caught,
-                    recent: VecDeque::from([(now, start.x)]),
+                    ..Finger::new(id, start, motion.pos, now)
                 });
                 if caught { Pull::Yes } else { Pull::No }
             }
@@ -397,11 +411,10 @@ impl<Message: Clone> Slide<'_, Message> {
                         | Event::Mouse(mouse::Event::CursorLeft)
                 );
                 let speed = if lost { 0.0 } else { finger.speed(now) };
-                let last = finger.recent.back().map_or(finger.start.x, |last| last.1);
                 let step = if lost {
                     0
                 } else {
-                    Motion::wanted(last - finger.start.x, speed, state.width)
+                    wanted(finger.way(), speed, state.width)
                 };
                 if step != 0
                     && let Some(name) = motion.turn(step)
@@ -855,7 +868,7 @@ mod tests {
 
     #[test]
     fn what_a_finger_wants() {
-        let wanted = |dx, speed| Motion::wanted(dx, speed, 560.0);
+        let wanted = |dx, speed| wanted(dx, speed, 560.0);
         assert_eq!(wanted(-200.0, 0.0), 1);
         assert_eq!(wanted(200.0, 100.0), -1);
         assert_eq!(wanted(-60.0, -800.0), 1);

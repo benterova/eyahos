@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Touch gestures around a normal widget: long press, swipe up and swipe sideways.
+//! Touch gestures around a normal widget: long press and swipe up.
 //!
 //! The content handles taps itself. Once a gesture is recognized, the content is told that the finger was lost, so a
 //! button under the finger does not fire as well. A mouse can do the same: a drag, or a right click for a long press.
@@ -29,7 +29,6 @@ pub fn gesture<'a, Message: Clone + 'a>(
         content: content.into(),
         on_long_press: None,
         on_swipe_up: None,
-        on_swipe_sideways: None,
         shrinks: false,
     }
 }
@@ -38,7 +37,6 @@ pub struct Gesture<'a, Message> {
     content: Element<'a, Message>,
     on_long_press: Option<Message>,
     on_swipe_up: Option<Message>,
-    on_swipe_sideways: Option<Message>,
     shrinks: bool,
 }
 
@@ -50,11 +48,6 @@ impl<Message> Gesture<'_, Message> {
 
     pub fn on_swipe_up(mut self, message: Message) -> Self {
         self.on_swipe_up = Some(message);
-        self
-    }
-
-    pub fn on_swipe_sideways(mut self, message: Message) -> Self {
-        self.on_swipe_sideways = Some(message);
         self
     }
 
@@ -154,9 +147,6 @@ impl<Message: Clone> Gesture<'_, Message> {
                 press.moved |= dx.abs().max(dy.abs()) > SLOP;
                 if dy < -SWIPE && -dy > 1.5 * dx.abs() {
                     return self.on_swipe_up.clone();
-                }
-                if dx.abs() > 1.5 * SWIPE && dx.abs() > 2.0 * dy.abs() {
-                    return self.on_swipe_sideways.clone();
                 }
             }
             Input::End(finger) => {
