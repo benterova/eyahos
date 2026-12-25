@@ -1,6 +1,8 @@
-# Local builds take the tablet edition of the toolkit from the clone beside this folder.
+# Takes the toolkit from the eyahOS fork. Cargo.lock names the exact revision.
 [source.libcosmic]
-git = "https://github.com/pop-os/libcosmic.git"
-replace-with = "libcosmic-local"
-[source.libcosmic-local]
-git = "../cosmic/src/tablet-tailscale-tools/libcosmic"
+git = "https://github.com/pop-os/libcosmic"
+replace-with = "eyahos-libcosmic"
+
+[source.eyahos-libcosmic]
+git = "https://github.com/benterova/libcosmic"
+branch = "eyahos-shell"
