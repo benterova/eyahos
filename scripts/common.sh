@@ -25,7 +25,7 @@ box() {
 }
 RUST_ENV=(
   -e CARGO_BUILD_TARGET=aarch64-unknown-linux-gnu -e CARGO_BUILD_JOBS="$JOBS" -e CARGO_INCREMENTAL=0
-  -e CARGO_PROFILE_RELEASE_LTO=thin -e CARGO_PROFILE_RELEASE_STRIP=symbols -e CARGO_NET_GIT_FETCH_WITH_CLI=true
+  -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 -e CARGO_PROFILE_RELEASE_LTO=thin -e CARGO_PROFILE_RELEASE_STRIP=symbols -e CARGO_NET_GIT_FETCH_WITH_CLI=true
   -e CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
   # cortex-a55 is the slow core of the Snapdragon 695. The fast cores run the same instructions.
   # pack-relative-relocs: the table that the loader reads at each start takes 1 to 3 MB less. Needs glibc 2.36.

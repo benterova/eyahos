@@ -5,7 +5,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"; t=$(mktemp -d); trap 'rm -rf "$t"' EXI
 r="$t/repo"; mkdir -p "$r/scripts" "$r/packaging/desktop" "$r/services/warmstart" "$t/bin" "$t/up"
 cp "$here"/scripts/{common,fetch,build-rust}.sh "$r/scripts/"; cp "$here/packaging/desktop/toolkit.toml" "$r/packaging/desktop/"
 echo 'fn main() {}' > "$r/services/warmstart/main.rs"
-printf '#!/bin/sh\necho run >> "%s/runs"\n' "$t" > "$t/bin/docker"; chmod +x "$t/bin/docker"
+printf '#!/bin/sh\necho "$*" >> "%s/runs"\n' "$t" > "$t/bin/docker"; chmod +x "$t/bin/docker"
 export PATH="$t/bin:$PATH" EYAHOS_WORK="$t/work" EYAHOS_OUT="$t/out" EYAHOS_CONF=/nonexistent
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 # A stand-in for a program from pop-os, with a lock that names the toolkit in the ways Cargo writes it.
@@ -34,4 +34,7 @@ build up; [ "$(runs)" = 4 ] || fail "not built again after new flags"
 sed -i 's/\t-\t-$/\t--all\t-/' "$r/components.tsv"
 build up; [ "$(runs)" = 5 ] || fail "not built again after new cargo arguments"
 build warmstart; build warmstart; [ "$(runs)" = 6 ] || fail "own program: wrong number of builds"
+! grep -q LTO=fat "$t/runs" || fail "fat LTO for another program than the compositor"
+printf 'cosmic-comp\thttps://github.com/pop-os/up\t%s\tdesktop\t1.95\t-\t-\n' "$(git -C "$t/up" rev-parse HEAD)" > "$r/components.tsv"
+build cosmic-comp; [[ $(tail -1 "$t/runs") == *LTO=thin*LTO=fat* ]] || fail "no fat LTO for the compositor"
 echo ok

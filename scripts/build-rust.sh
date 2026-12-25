@@ -3,14 +3,17 @@
 # A program that is already built from the same source in the same way is skipped. Results stay in work/target.
 . "$(dirname "$0")/common.sh"
 build() {
-  local name=$1 dir=$2 rust=$3 args=$4 stamp=$5 mark="$WORK/built/$1" t=$SECONDS
+  local name=$1 dir=$2 rust=$3 args=$4 stamp=$5 mark="$WORK/built/$1" t=$SECONDS lto=()
+  # The compositor runs on every frame, so it gets fat LTO as its Cargo.toml asks. This needs several GB of memory;
+  # programs are built one after another, so nothing else links at the same time.
+  [ "$name" != cosmic-comp ] || lto=(-e CARGO_PROFILE_RELEASE_LTO=fat)
   [ "$args" != - ] || args=
   # The source alone is not enough: other flags or cargo arguments give another program. The flags are in these two files.
   stamp="$stamp $rust $(printf '%s\n' "$args" | cat - "$REPO/scripts/common.sh" "$REPO/scripts/build-rust.sh" | sha256sum | cut -c1-16)"
   if [ "$(cat "$mark" 2>/dev/null)" = "$stamp" ]; then echo "$name: already built"; return; fi
   mkdir -p "$WORK/built" "$WORK/target" "$WORK/cargo"; echo "$name: building, log in $WORK/logs/$name.log"
   # shellcheck disable=SC2086
-  BOXDIR="$dir" box "${RUST_ENV[@]}" -e RUSTUP_TOOLCHAIN="$rust" -e CARGO_TARGET_DIR="$WORK/target" -- cargo build --release --locked $args \
+  BOXDIR="$dir" box "${RUST_ENV[@]}" "${lto[@]}" -e RUSTUP_TOOLCHAIN="$rust" -e CARGO_TARGET_DIR="$WORK/target" -- cargo build --release --locked $args \
     > "$WORK/logs/$name.log" 2>&1 || { grep -E '^error' -A8 "$WORK/logs/$name.log" | head -40; tail -5 "$WORK/logs/$name.log"; die "$name did not build"; }
   echo "$stamp" > "$mark"; echo "$name: done in $((SECONDS - t)) s"
 }
