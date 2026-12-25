@@ -391,6 +391,12 @@ impl App {
                 .state
                 .contains(&zcosmic_toplevel_handle_v1::State::Activated),
         };
+        if let Some(leads_elsewhere) = self.ui.state.retitled(&window) {
+            if leads_elsewhere {
+                self.touch_time();
+            }
+            return;
+        }
         self.touch_time();
         let (id, active, now) = (window.id, window.active, self.ui.state.now);
         let changed = self.ui.state.window_changed(window);
