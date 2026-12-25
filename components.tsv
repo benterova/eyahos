@@ -1,4 +1,6 @@
 # Everything eyahOS builds from other repositories, at a fixed commit. Tab separated.
+# A semicolon in the cargo arguments starts another cargo command. cosmic-files needs that: built together with its
+# applet, it gets the applet's feature desktop-applet and shows a second tab, "Desktop".
 # name	repository	commit	group	Rust	cargo arguments	upstream project
 cosmic-comp	https://github.com/benterova/cosmic-comp	fc30f1734af923b2f6963786f89758c8f8d53d1e	desktop	1.95	-	https://github.com/pop-os/cosmic-comp
 cosmic-session	https://github.com/benterova/cosmic-session	9be22c0846e09f850dd354037f44979da1e221f8	desktop	1.95	-	https://github.com/pop-os/cosmic-session
@@ -14,7 +16,7 @@ cosmic-idle	https://github.com/benterova/cosmic-idle	0022af3ae7bb62b62c3062df99f
 xdg-desktop-portal-cosmic	https://github.com/benterova/xdg-desktop-portal-cosmic	6429c0b287d7aa3b2923935d5ffcfff8ff7016d3	desktop	1.95	-	https://github.com/pop-os/xdg-desktop-portal-cosmic
 cosmic-screenshot	https://github.com/benterova/cosmic-screenshot	957ada05727470bb60f0c482f4056805b58b7231	desktop	1.95	-	https://github.com/pop-os/cosmic-screenshot
 cosmic-settings	https://github.com/benterova/cosmic-settings	c70b5bad04a5fda430a9af9fdf386b9befe28a59	desktop	1.95	-	https://github.com/pop-os/cosmic-settings
-cosmic-files	https://github.com/benterova/cosmic-files	00714f9527f74210ebf900d6ea05bbb081dc0bf2	desktop	1.95	--package cosmic-files --package cosmic-files-applet --package cosmic-files-thumbnailer	https://github.com/pop-os/cosmic-files
+cosmic-files	https://github.com/benterova/cosmic-files	00714f9527f74210ebf900d6ea05bbb081dc0bf2	desktop	1.95	--package cosmic-files; --package cosmic-files-applet; --package cosmic-files-thumbnailer	https://github.com/pop-os/cosmic-files
 cosmic-term	https://github.com/benterova/cosmic-term	1f40757b9ecae54229855b32784fa87466e714dc	desktop	1.95	-	https://github.com/pop-os/cosmic-term
 cosmic-edit	https://github.com/benterova/cosmic-edit	9bd4b2a3bef4efc751db4967cff0c02d0513679b	desktop	1.95	-	https://github.com/pop-os/cosmic-edit
 cosmic-store	https://github.com/benterova/cosmic-store	35c4de12001c0efb756d84a8b85ccb96fb80edea	desktop	1.95	-	https://github.com/pop-os/cosmic-store
