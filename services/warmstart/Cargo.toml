@@ -1,0 +1,12 @@
+[package]
+name = "warmstart"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+strip = true

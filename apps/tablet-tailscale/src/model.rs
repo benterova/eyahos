@@ -398,8 +398,8 @@ mod tests {
 
     #[test]
     fn only_the_operator_may_change() {
-        let now = snapshot("{}", r#"{"OperatorUser":"ben"}"#);
-        assert!(now.may_change("ben", false));
+        let now = snapshot("{}", r#"{"OperatorUser":"sam"}"#);
+        assert!(now.may_change("sam", false));
         assert!(!now.may_change("eve", false));
         assert!(now.may_change("eve", true));
         assert!(!snapshot("{}", "{}").may_change("", false));

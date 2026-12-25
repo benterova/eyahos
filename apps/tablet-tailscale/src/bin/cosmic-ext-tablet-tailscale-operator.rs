@@ -76,7 +76,7 @@ mod tests {
             " 1000",
             "1000x",
             "4294967296",
-            "ben",
+            "sam",
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }

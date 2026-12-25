@@ -77,7 +77,7 @@ mod tests {
 
     #[test]
     fn user_names() {
-        assert!(is_user_name("ben"));
+        assert!(is_user_name("sam"));
         assert!(is_user_name("_apt"));
         assert!(!is_user_name(""));
         assert!(!is_user_name("-oProxyCommand=x"));

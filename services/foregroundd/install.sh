@@ -1,22 +1,14 @@
 #!/usr/bin/env bash
 # Installs foregroundd: speed and priority for what is on the screen.
-#   install.sh               from the PC: copies everything to the tablet and installs it there
-#   install.sh --uninstall   from the PC: removes it again and puts all values back
-#   install.sh --here [--uninstall]   on the tablet itself, or inside its image
+#   install.sh --here               as root on the tablet, or inside its image, with the built program next to this file
+#   install.sh --here --uninstall   removes it again and puts all values back
 # Safe to run again. No packages are installed. Nothing in the boot partitions is touched.
 set -euo pipefail
 X="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ "${1:-}" != --here ]; then
-  R="$(cd "$X/../../.." && pwd)"; D=/run/foreground-install; case "${1:-}" in ''|--uninstall) ;; *) echo "unknown option $1" >&2; exit 2;; esac
-  [ -x "$X/out/bin/foregroundd" ] || "$X/build.sh"
-  { echo "rm -rf $D; mkdir -p $D; cd $D; base64 -d <<'B' | tar xz"
-    tar cz -C "$X" install.sh foreground.conf foregroundd.service system -C "$X/out/bin" foregroundd | base64; echo B
-    echo "bash $D/install.sh --here ${1:-} </dev/null; r=\$?; rm -rf $D; exit \$r"; } | "$R/work/tr"
-  exit
-fi
+[ "${1:-}" = --here ] || { echo "use --here, as root on the tablet" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 live(){ [ -d /run/systemd/system ]; }
-reload(){ live || return 0; systemctl daemon-reload; for u in $(loginctl list-users --no-legend | awk '$2=="ben"{print $2}'); do systemctl --user -M "$u@" daemon-reload || true; done; }
+reload(){ live || return 0; systemctl daemon-reload; for u in $(loginctl list-users --no-legend | awk '$1>=1000{print $2}'); do systemctl --user -M "$u@" daemon-reload || true; done; }
 if [ "${2:-}" = --uninstall ]; then
   live && systemctl disable --now foregroundd.service 2>/dev/null || true
   rm -f /etc/systemd/system/graphical.target.wants/foregroundd.service /etc/systemd/system/foregroundd.service /usr/local/libexec/foregroundd /etc/foreground.conf /usr/local/bin/foregroundctl /usr/local/libexec/foregroundd.before

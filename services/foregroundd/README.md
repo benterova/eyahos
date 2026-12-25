@@ -9,7 +9,7 @@
 
 It never touches voltages, charging or the kernel's thermal limits, and it puts every value back when it stops.
 
-**State: 0.2 is built and passes its simulated tests, but this exact version has not run on the tablet yet.** See "Not verified".
+**State: version 0.3.2 runs on one tablet since December 2026.** The measurements below were made with earlier versions on kernel 7.3.8 and were not repeated since. See "Not verified".
 
 | Who | CPU share | Speed | Memory |
 |---|---|---|---|
@@ -27,8 +27,7 @@ The processor was fast enough. It slept too deeply between two pictures. The ker
 chose a sleep state that takes about 2 ms to leave, on each hop from the display to the desktop to the browser and back. At 90 Hz there
 are only 11 ms for all of that. That `performance` for the processor also helped earlier fits this, because the work itself then ends sooner; that part is a guess.
 
-Measured on 23 December 2026, 13:32 to 13:35, kernel 7.3.8, on battery, Brave with an empty profile, 90 Hz, windows of 4 seconds in turn
-(raw data: `out/pw/idle-governor-13h3x.txt`). The first window after the start of the browser is marked with *.
+Measured on 23 December 2026, 13:32 to 13:35, kernel 7.3.8, on battery, Brave with an empty profile, 90 Hz, windows of 4 seconds in turn. The first window after the start of the browser is marked with *.
 
 | | Kernel default `menu` | Other idle rule `teo` | At most 100 us to wake up |
 |---|---|---|---|
@@ -98,11 +97,11 @@ windows are busy (80 % and 40 % of a core, plus an animation). Medians, with the
 | Terminal, start to window, ms | 588 (528 to 633) | 428 (404 to 440) |
 
 Not measured yet: sound under load with a real call, a restart of the desktop while it runs, and long use.
-`reclaim_after` is off because it showed no clear gain. `boost_gpu_mhz` helps once the boost lasts as long as a flick, see PERFORMANCE.md.
+`reclaim_after` is off because it showed no clear gain. `boost_gpu_mhz` helps once the boost lasts as long as a flick.
 
 ## Memory of background tabs and hidden applications
 
-`src/memory.rs`. Tabs are on by default (`tabs_after = 60`), `reclaim_after` and `reclaim_graphics` are off. Why, and what was measured: `MEMORY-PLAN.md`.
+`src/memory.rs`. Tabs are on by default (`tabs_after = 60`), `reclaim_after` and `reclaim_graphics` are off.
 
 - A browser lowers the priority of the page processes that nobody sees or hears, if it may raise it again. Those are compressed once after `tabs_after` seconds, and are the first to end when memory runs out.
 - Left alone: the page in front, pages in view or heard (the browser keeps their priority), all pages while the browser records sound, pages with a call or sound of their own even if it is silent (seen in the names of their threads), and pages that use more than 3 % of a core.
@@ -112,9 +111,10 @@ Not measured yet: sound under load with a real call, a restart of the desktop wh
 
 ## Install
 
-    ./build.sh                  # on the PC, needs the Docker image cosmic-tab-cross
-    ./install.sh                # copies it to the tablet and starts it; safe to run again; keeps /etc/foreground.conf
-    ./uninstall.sh              # the same as install.sh --uninstall; also forgets what was learned
+The eyahOS image contains it. To install it by hand, build it with `scripts/build-rust.sh own`, put `foregroundd` next to `install.sh`, copy the folder to the tablet and run there as root:
+
+    ./install.sh --here         # safe to run again; keeps /etc/foreground.conf
+    ./uninstall.sh              # also forgets what was learned
 
 `adapt = 0` and an empty `idle_governor =` in the settings give the behaviour of 0.1.
 The program from before is kept. To go back, as root on the tablet:
@@ -125,13 +125,13 @@ The program from before is kept. To go back, as root on the tablet:
 
 ## Not verified
 
-- The final 0.2 has not run on the tablet. An earlier build of the same day ran for a few minutes and found and kept 60 pictures per second; its comparisons with 0.1 fell into the restarts of the desktop and are void. After that the control rules were rewritten, following the simulated tests.
-- To measure when the tablet is free: 0.1 against 0.2 for YouTube, local video, scrolling, application start and background sound, the service's own load, its wake-ups with the screen off, and power over a long time.
+- The measurements above are from 0.1 and 0.2. Later versions were not measured again in the same way.
+- Never measured: the service's own load, its wake-ups with the screen off, and power over a long time.
 - The number of pictures comes from a debugging file of the display driver (`/sys/kernel/debug/dri/*/crtc-*/status`). Reading it briefly takes the lock for changing the screen. No late pictures were seen from that, but it was not measured by itself. A counter in the compositor would be cleaner.
 - Pictures that the application itself never draws can only be noticed as a rate below a usual one. A steady loss under about 1 % is not seen.
 - Learning covers videos and animations. The boost under the finger is the same for every application.
 - The battery reading is too coarse to choose steps by, so the order of the steps is fixed from cheap to expensive, and power is only shown, not used.
-- Kernel 7.3.11 changes how the graphics clock follows the load. The findings above are for 7.3.8. Repeat them with `test/run.sh`.
+- Kernel 7.3.11 changes how the graphics clock follows the load. The findings above are for 7.3.8.
 
 ## What others do
 
@@ -168,5 +168,3 @@ What the sources say, and what was taken from it. No code was copied.
 
 - `src/`: the service. `control.rs` decides and has the simulated tests, `engine.rs` connects it to the system, `sense.rs` observes, `store.rs` remembers, `ctl.rs` is the socket, `screen.rs` the refresh rate. `src/bin/fgbench.rs`: a test window that measures frame times, and helpers for the tests.
 - `system/`: files that `install.sh` copies to the tablet.
-- `test/`: the measurements. `run.sh` starts a muted, empty browser on the tablet and compares settings (`knob.py`) or versions (`svc=old`, `svc=new`) in turn; `idle.sh` measures power at rest. Test windows appear on the screen, so run them only when nobody uses the tablet.
-- `kernel/`: a kernel configuration for the PC to build, with BORE and sched_ext. It has never run on the tablet.

@@ -1,15 +1,10 @@
 [
     "brave-browser",
-    "vesktop",
-    "org.jellyfin.JellyfinDesktop",
-    "com.github.iwalton3.jellyfin-media-player",
-    "moe.tsuna.tsukimi",
+    "firefox-esr",
     "com.system76.CosmicFiles",
     "com.system76.CosmicStore",
+    "io.github.cosmic_ext.Audiobooks",
+    "com.system76.CosmicPlayer",
     "com.system76.CosmicTerm",
-    "claude",
     "com.system76.CosmicSettings",
-    "com.brave.Browser",
-    "dev.vencord.Vesktop",
-    "claude-desktop",
 ]

@@ -1,3 +1,0 @@
-# GPU memory of every program in MB (this memory cannot be swapped)
-echo "resident MB, shared MB, program"
-for f in $(grep -ls drm-client-id /proc/[0-9]*/fdinfo/* 2>/dev/null); do p=$(echo $f | cut -d/ -f3); awk -v p=$p -v c="$(cat /proc/$p/comm)" '/drm-client-id/{i=$2}/drm-resident-memory/{r=$2*($3=="MiB"?1024:$3=="KiB"?1:1/1024)}/drm-shared-memory/{s=$2*($3=="MiB"?1024:$3=="KiB"?1:1/1024)}/drm-purgeable/{u=$2*($3=="MiB"?1024:$3=="KiB"?1:1/1024)}END{print i,r/1024,s/1024,u/1024,p,c}' $f; done | sort -u -k1,1 | sort -k2 -rn | awk '{printf "%7.1f %7.1f purgeable %5.1f %s %s\n",$2,$3,$4,$5,$6}' | head -${1:-20}

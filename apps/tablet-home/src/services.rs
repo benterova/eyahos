@@ -721,7 +721,7 @@ mod tests {
     #[test]
     fn removable_media_are_found_in_the_mount_table() {
         let table = "36 35 98:0 / / rw shared:1 - ext4 /dev/root rw\n\
-                     90 36 179:1 / /run/media/ben/SD\\040CARD rw,nosuid shared:5 - exfat /dev/mmcblk1p1 rw\n";
-        assert_eq!(removable(table), [PathBuf::from("/run/media/ben/SD CARD")]);
+                     90 36 179:1 / /run/media/sam/SD\\040CARD rw,nosuid shared:5 - exfat /dev/mmcblk1p1 rw\n";
+        assert_eq!(removable(table), [PathBuf::from("/run/media/sam/SD CARD")]);
     }
 }
