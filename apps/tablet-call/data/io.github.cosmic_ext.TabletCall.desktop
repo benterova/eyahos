@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Tablet Call
+Comment=Leads back to a running call
+Type=Application
+Exec=cosmic-ext-tablet-call
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;Applet;Call;Microphone;Meeting;
+Icon=call-start-symbolic
+StartupNotify=true
+NoDisplay=true
+X-CosmicApplet=true
+X-HostWaylandDisplay=true
