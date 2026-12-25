@@ -1,0 +1,12 @@
+[Unit]
+Description=Home screen for COSMIC on tablets
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/cosmic-ext-tablet-home
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=graphical-session.target
