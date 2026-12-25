@@ -76,7 +76,7 @@ jobs:
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
           scripts/build-rust.sh "${{ matrix.part }}"
-          { find work/target/aarch64-unknown-linux-gnu/release -maxdepth 1 -type f -executable; find work/src -path '*/target/xdgen/*' -type f; } > files
+          mkdir -p work/src; { find work/target/aarch64-unknown-linux-gnu/release -maxdepth 1 -type f -executable; find work/src -path '*/target/xdgen/*' -type f; } > files
           test -s files; tar --zstd -cf part.tar.zst -T files
       - if: failure()
         run: tail -n 60 work/logs/*.log
