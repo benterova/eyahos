@@ -6,11 +6,23 @@
 # "locked" comes from cosmic-idle after half a minute without a touch. It only turns off the screen of a locked session.
 # "idle-suspend" is the suspend command of cosmic-idle, which asks only once per idle period. So it waits here until the
 # sound has ended, and tries again when something kept the tablet awake.
+# It goes on after a sleep too: the tablet can wake by itself, or the kernel can break off a sleep, and then nobody else would
+# send it back. But the power button also ends a sleep, and the compositor needs a moment to turn the screen on. So nothing is
+# decided until a whole minute has passed without a sleep in it.
 # Each run takes over the token, and an older one that still waits ends without doing anything. It also ends when the screen is on.
 discharging() { grep -qx Discharging /sys/class/power_supply/*/status; }
 playing() { pactl list short sinks 2>/dev/null | grep -q RUNNING; }
 # A program asked logind not to sleep, for example a player between two songs
 kept_awake() { busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager BlockInhibited 2>/dev/null | grep -qw sleep; }
+# The number of finished and of failed sleeps since the start
+sleeps() { cat /sys/power/suspend_stats/success /sys/power/suspend_stats/fail 2>/dev/null; }
+# Wait a minute. Fails when the tablet slept in it or is about to. The time alone does not tell: whether "sleep" counts the time
+# asleep depends on the kernel. logind says so until the sleep is over, and by then the kernel has counted it.
+awake_minute() {
+  n=$(sleeps); sleep 60
+  busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager PreparingForSleep 2>/dev/null | grep -qx 'b false' && [ "$(sleeps)" = "$n" ]
+}
+screen_off() { wlopm | grep -qw off; }
 token="$XDG_RUNTIME_DIR/tablet-power-token"
 if [ "$1" = locked ]; then
   # The lock screen keeps this file while it is up. logind's LockedHint is not set by COSMIC.
@@ -23,11 +35,12 @@ fi
 echo $$ > "$token"
 wlopm --off '*'
 # cosmic-idle has its own time for a tablet that charges, so when it asks then, it means it
-charging_too=
-if [ "$1" != idle-suspend ]; then sleep 60; elif ! discharging; then charging_too=1; fi
-while [ "$(cat "$token" 2>/dev/null)" = $$ ] && wlopm | grep -qw off; do
-  if { [ -n "$charging_too" ] || discharging; } && ! playing && ! kept_awake; then
-    systemctl --no-ask-password suspend && exit
+charging_too=; may=1
+if [ "$1" != idle-suspend ]; then awake_minute || may=; elif ! discharging; then charging_too=1; fi
+while [ "$(cat "$token" 2>/dev/null)" = $$ ] && screen_off; do
+  # The screen again at the end: the questions in between take a moment, in which the user can have turned it on
+  if [ -n "$may" ] && { [ -n "$charging_too" ] || discharging; } && ! playing && ! kept_awake && screen_off; then
+    systemctl --no-ask-password suspend
   fi
-  sleep 60
+  if awake_minute; then may=1; else may=; fi
 done
