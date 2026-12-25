@@ -1,0 +1,13 @@
+[Unit]
+Description=Note what programs need to start, for the next boot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/warmstart auto /var/lib/warmstart.list
+Nice=19
+IOSchedulingClass=idle
+ProtectSystem=strict
+ReadWritePaths=/var/lib
+ProtectHome=read-only
+PrivateNetwork=yes
+NoNewPrivileges=yes

@@ -103,7 +103,7 @@ else systemctl disable ssh; systemctl mask ssh.socket; fi
 
 step "services"
 systemctl enable usb-gadget NetworkManager bluetooth systemd-timesyncd systemd-oomd unattended-upgrades rmtfs tqftpserv pd-mapper tab-boot-ok tab-charge-guard tab-bt-address \
-  tab-gpuclk tab-gpuclk-proven.timer tab-warmstart
+  tab-gpuclk tab-gpuclk-proven.timer tab-warmstart tab-warmstart-record.timer
 # This login prompt shares the console with the desktop and stops it.
 systemctl mask console-getty.service
 # File indexing and phone, camera and online-account watchers: no use here, and they cost memory.

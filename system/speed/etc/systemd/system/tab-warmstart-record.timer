@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the list of what programs need to start up to date
+
+[Timer]
+# By then the desktop and the programs that are opened first have been used.
+OnBootSec=10min
+OnUnitActiveSec=1d
+
+[Install]
+WantedBy=timers.target
