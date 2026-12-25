@@ -19,7 +19,7 @@ for f in "$OUT/kernel/Image" "$OUT/debs/eyahos-desktop_${V}_arm64.deb" "$OUT/deb
 fi
 
 read -r -d "" -a PKGS < "$REPO/image/packages.txt" || true
-BASE="$WORK/base"; stamp="$(sha256sum < "$REPO/image/packages.txt" | cut -c1-16)"
+BASE="$WORK/base"; stamp="$(cat "$REPO/image/packages.txt" "$REPO/image/dpkg-fonts.cfg" | sha256sum | cut -c1-16)"
 if [ "$(cat "$WORK/base.stamp" 2>/dev/null)" != "$stamp" ]; then
   say "Debian 13 for arm64, log in $WORK/logs/base.log"
   [ ! -e "$BASE" ] || ns rm -rf "$BASE"
@@ -28,9 +28,10 @@ if [ "$(cat "$WORK/base.stamp" 2>/dev/null)" != "$stamp" ]; then
   docker export "$id" | ns sh -c 'mkdir -p "$1"; tar -x --numeric-owner -C "$1"' _ "$BASE"; docker rm "$id" >/dev/null
   # shellcheck disable=SC2016
   "$REPO/image/ns.sh" "$BASE" sh -euc '
+    printf "%s\n" "$1" > /etc/dpkg/dpkg.cfg.d/tablet-fonts; shift   # before the packages, so that dpkg never writes these files
     printf "Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie trixie-updates\nComponents: main non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\nTypes: deb\nURIs: http://deb.debian.org/debian-security\nSuites: trixie-security\nComponents: main non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n" > /etc/apt/sources.list.d/debian.sources
     printf "#!/bin/sh\nexit 101\n" > /usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d; rm -f /etc/dpkg/dpkg.cfg.d/docker* /etc/apt/apt.conf.d/docker*
-    A="apt-get -y -q -o Dpkg::Options::=--force-confold"; $A update; $A full-upgrade; $A install --no-install-recommends "$@"; apt-get clean' _ "${PKGS[@]}" \
+    A="apt-get -y -q -o Dpkg::Options::=--force-confold"; $A update; $A full-upgrade; $A install --no-install-recommends "$@"; apt-get clean' _ "$(cat "$REPO/image/dpkg-fonts.cfg")" "${PKGS[@]}" \
     > "$WORK/logs/base.log" 2>&1 || { tail -20 "$WORK/logs/base.log"; die "Debian could not be installed"; }
   echo "$stamp" > "$WORK/base.stamp"
 fi
