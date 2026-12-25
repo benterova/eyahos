@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Build Rust programs for the tablet. Usage: build-rust.sh <name or group>...   Groups: desktop, own, apps
-# A program that is already built from the same commit is skipped. Results stay in work/target.
+# A program that is already built from the same source in the same way is skipped. Results stay in work/target.
 . "$(dirname "$0")/common.sh"
 build() {
   local name=$1 dir=$2 rust=$3 args=$4 stamp=$5 mark="$WORK/built/$1" t=$SECONDS
   [ "$args" != - ] || args=
+  # The source alone is not enough: other flags or cargo arguments give another program. The flags are in these two files.
+  stamp="$stamp $rust $(printf '%s\n' "$args" | cat - "$REPO/scripts/common.sh" "$REPO/scripts/build-rust.sh" | sha256sum | cut -c1-16)"
   if [ "$(cat "$mark" 2>/dev/null)" = "$stamp" ]; then echo "$name: already built"; return; fi
   mkdir -p "$WORK/built" "$WORK/target" "$WORK/cargo"; echo "$name: building, log in $WORK/logs/$name.log"
   # shellcheck disable=SC2086
@@ -22,9 +24,9 @@ for want; do
     warmstart) own warmstart services/warmstart; continue ;;
   esac
   "$REPO/scripts/fetch.sh" "$want"
-  while IFS=$'\t' read -r name _ rev group rust args _; do
+  while IFS=$'\t' read -r name _ _ group rust args _; do
     [ "$rust" != - ] || continue
     [ "$want" = "$name" ] || [ "$want" = "$group" ] || continue
-    build "$name" "$WORK/src/$name" "$rust" "$args" "$rev" </dev/null
+    build "$name" "$WORK/src/$name" "$rust" "$args" "$(cat "$WORK/src/$name/.eyahos-rev")" </dev/null
   done < <(rows)
 done

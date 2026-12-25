@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# fetch.sh and build-rust.sh must redo their work when something that changes the result changes. No network, no container.
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"; t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+r="$t/repo"; mkdir -p "$r/scripts" "$r/packaging/desktop" "$r/services/warmstart" "$t/bin" "$t/up"
+cp "$here"/scripts/{common,fetch,build-rust}.sh "$r/scripts/"; cp "$here/packaging/desktop/toolkit.toml" "$r/packaging/desktop/"
+echo 'fn main() {}' > "$r/services/warmstart/main.rs"
+printf '#!/bin/sh\necho run >> "%s/runs"\n' "$t" > "$t/bin/docker"; chmod +x "$t/bin/docker"
+export PATH="$t/bin:$PATH" EYAHOS_WORK="$t/work" EYAHOS_OUT="$t/out" EYAHOS_CONF=/nonexistent
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+# A stand-in for a program from pop-os, with a lock that names the toolkit in the ways Cargo writes it.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$t/up.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/pop-os/up
+old=0000000000000000000000000000000000000000
+for u in 'libcosmic' 'libcosmic.git' 'libcosmic?branch=x'; do
+  printf 'source = "git+https://github.com/pop-os/%s#%s"\n' "$u" $old
+done > "$t/up/Cargo.lock"
+git -C "$t/up" init -q; git -C "$t/up" add .; git -C "$t/up" commit -qm one; git -C "$t/up" config uploadpack.allowAnySHA1InWant true
+printf 'up\thttps://github.com/pop-os/up\t%s\tdesktop\t1.95\t-\t-\n' "$(git -C "$t/up" rev-parse HEAD)" > "$r/components.tsv"
+fail() { echo "FAIL: $*"; exit 1; }
+runs() { wc -l < "$t/runs"; }
+build() { "$r/scripts/build-rust.sh" "$@" >/dev/null; }
+
+build up; [ "$(runs)" = 1 ] || fail "not built"
+toolkit=$(sed -n 's/^TOOLKIT=\([0-9a-f]*\).*/\1/p' "$r/scripts/fetch.sh")
+[ "$(grep -c "#$toolkit\"" "$t/work/src/up/Cargo.lock")" = 3 ] || fail "a lock line kept the old toolkit"
+build up; [ "$(runs)" = 1 ] || fail "built again without a change"
+sed -i "s/^TOOLKIT=[0-9a-f]*/TOOLKIT=$(printf '1%.0s' {1..40})/" "$r/scripts/fetch.sh"
+build up; [ "$(runs)" = 2 ] || fail "not built again after a new toolkit"
+[ "$(grep -c '#1111111111' "$t/work/src/up/Cargo.lock")" = 3 ] || fail "the lock kept the old toolkit"
+echo '# changed' >> "$r/packaging/desktop/toolkit.toml"
+build up; [ "$(runs)" = 3 ] || fail "not built again after a new toolkit.toml"
+echo '# another flag' >> "$r/scripts/common.sh"
+build up; [ "$(runs)" = 4 ] || fail "not built again after new flags"
+sed -i 's/\t-\t-$/\t--all\t-/' "$r/components.tsv"
+build up; [ "$(runs)" = 5 ] || fail "not built again after new cargo arguments"
+build warmstart; build warmstart; [ "$(runs)" = 6 ] || fail "own program: wrong number of builds"
+echo ok
