@@ -14,6 +14,7 @@ old=0000000000000000000000000000000000000000
 for u in 'libcosmic' 'libcosmic/' 'libcosmic.git' 'libcosmic?branch=x' 'libcosmic/?branch=x'; do
   printf 'source = "git+https://github.com/pop-os/%s#%s"\n' "$u" $old
 done > "$t/up/Cargo.lock"
+printf '\n[[package]]\nname = "%s"\nversion = "1.7.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "00"\n' blocking other >> "$t/up/Cargo.lock"
 git -C "$t/up" init -q; git -C "$t/up" add .; git -C "$t/up" commit -qm one; git -C "$t/up" config uploadpack.allowAnySHA1InWant true
 printf 'up\thttps://github.com/pop-os/up\t%s\tdesktop\t1.95\t-\t-\n' "$(git -C "$t/up" rev-parse HEAD)" > "$r/components.tsv"
 fail() { echo "FAIL: $*"; exit 1; }
@@ -23,6 +24,10 @@ build() { "$r/scripts/build-rust.sh" "$@" >/dev/null; }
 build up; [ "$(runs)" = 1 ] || fail "not built"
 toolkit=$(sed -n 's/^TOOLKIT=\([0-9a-f]*\).*/\1/p' "$r/scripts/fetch.sh")
 [ "$(grep -c "#$toolkit\"" "$t/work/src/up/Cargo.lock")" = 5 ] || fail "a lock line kept the old toolkit"
+blocking=$(sed -n 's/^BLOCKING=\([0-9a-f]*\).*/\1/p' "$r/scripts/fetch.sh")
+[ "$(grep -A3 '^name = "blocking"' "$t/work/src/up/Cargo.lock" | tail -n +3)" = "source = \"git+https://github.com/benterova/blocking?rev=$blocking#$blocking\"" ] || fail "blocking is not the fork"
+[ "$(grep -c '^checksum' "$t/work/src/up/Cargo.lock")" = 1 ] || fail "another package lost its checksum"
+[ "$(grep -c "^blocking = .*$blocking" "$t/work/src/up/.cargo/config.toml")" = 1 ] || fail "the config does not name the blocking fork"
 build up; [ "$(runs)" = 1 ] || fail "built again without a change"
 sed -i "s/^TOOLKIT=[0-9a-f]*/TOOLKIT=$(printf '1%.0s' {1..40})/" "$r/scripts/fetch.sh"
 build up; [ "$(runs)" = 2 ] || fail "not built again after a new toolkit"
