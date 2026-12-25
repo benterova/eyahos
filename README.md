@@ -32,7 +32,7 @@ git clone https://github.com/benterova/eyahos && cd eyahos
 ./eyahos doctor              # is this PC ready?
 ./eyahos setup               # name, passcode, SSH key
 ./eyahos firmware stock.zip  # take the device firmware out of Samsung's files
-./eyahos build               # hours; or ./eyahos download, if there is a release
+./eyahos download            # finished packages from GitHub; or ./eyahos build, which takes hours
 ./eyahos image
 
 ./eyahos flash               # tablet in Download mode

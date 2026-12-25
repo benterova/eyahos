@@ -96,7 +96,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: kernel.tar.zst
-          key: kernel-${{ steps.key.outputs.rev }}-${{ hashFiles('scripts/build-kernel.sh', 'scripts/common.sh', 'branding/boot/**', 'container/Dockerfile') }}
+          key: kernel-${{ steps.key.outputs.rev }}-${{ hashFiles('scripts/build-kernel.sh', 'scripts/common.sh', 'branding/boot/splash/**', 'branding/boot/patches/**', 'container/Dockerfile') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/tools
         with: { image: "${{ needs.prepare.outputs.image }}", token: "${{ github.token }}" }

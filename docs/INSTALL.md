@@ -61,7 +61,7 @@ If the [release page](https://github.com/benterova/eyahos/releases) has files fo
 ./eyahos download
 ```
 
-Otherwise build it. That takes several hours, and can be interrupted and started again:
+This gets about 400 MB that GitHub built from the public source, and checks it. If there are no files for your version, build it yourself. That takes several hours, and can be interrupted and started again:
 
 ```sh
 ./eyahos build

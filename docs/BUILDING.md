@@ -51,10 +51,18 @@ The desktop part is not tied to this tablet: the packages should run on any arm6
 
 ## GitHub builds it too
 
-`.github/workflows/build.yml` builds the kernel, the desktop and the packages after every push to `main`. Only parts that changed are built again. To make a release, raise `VERSION`, commit, and push a tag with the same number:
+`.github/workflows/build.yml` builds the kernel, the desktop and the packages after every push to `main` that changes more than documentation. Parts that did not change are reused. A changed program takes minutes, a new kernel one to two hours, and none of it runs on your PC.
 
-```sh
-git tag v0.1.1 && git push origin main v0.1.1
-```
+To update a tablet this way:
 
-Then `./eyahos download` replaces `./eyahos build`. The image is always made on your own PC, because it contains Samsung's firmware and your passcode.
+1. Put the new commit into `components.tsv`, raise `VERSION`, commit and push `main`.
+2. Wait until that build is green (`gh run watch`). A tag pushed at the same moment builds everything new a second time.
+3. Push a tag with the same number as `VERSION`. GitHub then makes the release:
+
+   ```sh
+   git tag v0.1.1 && git push origin v0.1.1
+   ```
+
+4. `./eyahos download` puts the finished files into `out/`. Copy `out/debs/eyahos-desktop_*.deb` to the tablet and install it there with `sudo apt install ./eyahos-desktop_*.deb`. For a new kernel, follow the section above.
+
+The image for a new installation is always made on your own PC, because it contains Samsung's firmware and your passcode.
