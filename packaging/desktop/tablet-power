@@ -4,20 +4,30 @@
 # While the screen is off the compositor handles the button itself: it turns the screen on and this does not run.
 # "idle" is the lock command of cosmic-idle, which has turned the screen off by then.
 # "locked" comes from cosmic-idle after half a minute without a touch. It only turns off the screen of a locked session.
+# "idle-suspend" is the suspend command of cosmic-idle, which asks only once per idle period. So it waits here until the
+# sound has ended, and tries again when something kept the tablet awake.
+# Each run takes over the token, and an older one that still waits ends without doing anything. It also ends when the screen is on.
+discharging() { grep -qx Discharging /sys/class/power_supply/*/status; }
+playing() { pactl list short sinks 2>/dev/null | grep -q RUNNING; }
+# A program asked logind not to sleep, for example a player between two songs
+kept_awake() { busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager BlockInhibited 2>/dev/null | grep -qw sleep; }
 token="$XDG_RUNTIME_DIR/tablet-power-token"
 if [ "$1" = locked ]; then
   # The lock screen keeps this file while it is up. logind's LockedHint is not set by COSMIC.
   s=$(loginctl show-seat seat0 -p ActiveSession --value)
   [ -e "$XDG_RUNTIME_DIR/cosmic-greeter-$s.lock" ] && wlopm | grep -qw on || exit 0
-else
+elif [ "$1" != idle-suspend ]; then
   loginctl lock-session; [ "$1" = idle ] && exit
   sleep 0.3
 fi
+echo $$ > "$token"
 wlopm --off '*'
-echo $$ > "$token"; sleep 60
+# cosmic-idle has its own time for a tablet that charges, so when it asks then, it means it
+charging_too=
+if [ "$1" != idle-suspend ]; then sleep 60; elif ! discharging; then charging_too=1; fi
 while [ "$(cat "$token" 2>/dev/null)" = $$ ] && wlopm | grep -qw off; do
-  if grep -qx Discharging /sys/class/power_supply/*/status && ! pactl list short sinks 2>/dev/null | grep -q RUNNING; then
-    exec systemctl suspend
+  if { [ -n "$charging_too" ] || discharging; } && ! playing && ! kept_awake; then
+    systemctl --no-ask-password suspend && exit
   fi
   sleep 60
 done

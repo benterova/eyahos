@@ -43,7 +43,8 @@ sed -i -E '/^Name(\[[^]]*\])?=/{s/COSMIC[ -]?//; s/[ -]*$//; s/= +/=/}' "$P"/usr
 c() { mkdir -p "$P/usr/share/cosmic/$1/v1"; printf '%s' "$3" > "$P/usr/share/cosmic/$1/v1/$2"; }
 . "$F/defaults.sh"
 A="$P/usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions"
-sed -i 's#PowerOff: "cosmic-osd shutdown"#PowerOff: "/usr/lib/cosmic-tablet/power"#; s#LockScreen: "loginctl lock-session"#LockScreen: "/usr/lib/cosmic-tablet/power idle"#' "$A"; grep -q cosmic-tablet/power "$A"
+sed -i 's#PowerOff: "cosmic-osd shutdown"#PowerOff: "/usr/lib/cosmic-tablet/power"#; s#LockScreen: "loginctl lock-session"#LockScreen: "/usr/lib/cosmic-tablet/power idle"#; s#Suspend: "systemctl suspend"#Suspend: "/usr/lib/cosmic-tablet/power idle-suspend"#' "$A"
+[ "$(grep -c cosmic-tablet/power "$A")" = 3 ] || die "a system action was not replaced"
 install -Dm755 "$F/tablet-power" "$P/usr/lib/cosmic-tablet/power"
 install -Dm755 "$F/no-desktop-icons" "$P/usr/bin/cosmic-files-applet"
 install -Dm755 "$F/cosmic-tablet-setup" "$P/usr/lib/cosmic-tablet/setup"
