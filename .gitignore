@@ -1,0 +1,10 @@
+/work/
+/out/
+/eyahos.conf
+/firmware/
+/backup/
+target/
+*.img
+*.deb
+*.crx
+*.ko
