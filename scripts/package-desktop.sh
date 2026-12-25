@@ -20,7 +20,9 @@ T="$WORK/target/aarch64-unknown-linux-gnu/release"
 install -Dm755 "$T/cosmic-greeter" -t "$P/usr/bin"
 # pop-launcher installs plugins with links to the PC, so this is done by hand
 install -Dm755 "$T/pop-launcher-bin" "$P/usr/bin/pop-launcher"
-for p in calc cosmic_toplevel desktop_entries files find pop_shell pulse recent scripts terminal web; do
+# Left out: pop_shell and scripts have nothing to talk to or list, calc and find need programs that the image lacks,
+# and pulse only answers for the volume, which has keys and the shade.
+for p in cosmic_toplevel desktop_entries files recent terminal web; do
   s="$WORK/src/pop-launcher/plugins/src/$p"; [ -d "$s" ] || continue; d="$P/usr/lib/pop-launcher/plugins/$p"; mkdir -p "$d"
   cp "$s"/*.ron "$d/" 2>/dev/null || true; ln -sf ../../../../bin/pop-launcher "$d/$(echo "$p" | tr _ -)"
 done
