@@ -6,7 +6,7 @@ use crate::dismiss::dismiss;
 use crate::fl;
 use crate::gesture::gesture;
 use crate::media::{Media, time};
-use crate::notifications::default_action;
+use crate::notifications::{Listed, default_action};
 use crate::slide::{self, Name, slide};
 use cosmic::cosmic_theme::Component;
 use cosmic::iced::core::text::{Ellipsize, EllipsizeHeightLimit, Wrapping};
@@ -14,7 +14,7 @@ use cosmic::iced::widget::slider as iced_slider;
 use cosmic::iced::{Alignment, Background, Border, Color, Length, Size};
 use cosmic::widget::{self, button, column, container, icon, row, scrollable, text};
 use cosmic::{Element, Theme, theme};
-use cosmic_notifications_util::{ActionId, Notification, markup::html_to_spans};
+use cosmic_notifications_util::{ActionId, Notification};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
@@ -301,7 +301,7 @@ fn age(notification: &Notification) -> String {
     }
 }
 
-fn card_icon(notification: &Notification) -> Option<widget::Icon> {
+pub fn card_icon(notification: &Notification) -> Option<widget::Icon> {
     let mut icon = notification.notification_icon()?.size(32);
     if notification.app_icon.ends_with("-symbolic") {
         // Take the colour of the text. Without this a symbolic icon is black.
@@ -314,7 +314,7 @@ fn card_icon(notification: &Notification) -> Option<widget::Icon> {
     Some(icon)
 }
 
-fn notification_card(notification: &Notification) -> Element<'_, Message> {
+fn notification_card(notification: &Listed) -> Element<'_, Message> {
     let id = notification.id;
     let about = one_line(text::caption(format!(
         "{}  ·  {}",
@@ -326,16 +326,13 @@ fn notification_card(notification: &Notification) -> Element<'_, Message> {
         .push(one_line(text::heading(notification.summary.as_str())))
         .spacing(2)
         .width(Length::Fill);
-    let body: String = html_to_spans(&notification.body)
-        .iter()
-        .map(|span| &*span.text)
-        .collect();
+    let body = notification.plain_body.as_str();
     if !body.trim().is_empty() {
         words = words.push(lines(text::body(body), 3));
     }
 
     let content = row::with_capacity(2)
-        .push_maybe(card_icon(notification))
+        .push_maybe(notification.icon.clone())
         .push(words)
         .spacing(GAP)
         .align_y(Alignment::Center);

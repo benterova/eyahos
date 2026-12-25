@@ -10,10 +10,12 @@
 
 use cosmic::iced::futures::{SinkExt, StreamExt, channel::mpsc, future, stream::select};
 use cosmic::iced::{Subscription, stream};
-use cosmic_notifications_util::{ActionId, Hint, Image, Notification};
+use cosmic::widget;
+use cosmic_notifications_util::{ActionId, Hint, Image, Notification, markup::html_to_spans};
 use rustix::io::{FdFlags, fcntl_setfd};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::ops::Deref;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
@@ -160,10 +162,47 @@ async fn follow(socket: OwnedFd, output: &mut mpsc::Sender<Event>) -> zbus::Resu
     Ok(())
 }
 
+/// A notification with what its card shows. The shade rebuilds its view many times a second while a slider moves, so
+/// this is made once, when the notification arrives.
+pub struct Listed {
+    notification: Notification,
+    /// The body without its markup.
+    pub plain_body: String,
+    /// Clones of this share one image, so the renderer decodes it once and does not see it as changed.
+    pub icon: Option<widget::Icon>,
+}
+
+impl Listed {
+    fn new(mut notification: Notification) -> Self {
+        let plain_body = html_to_spans(&notification.body)
+            .iter()
+            .map(|span| &*span.text)
+            .collect();
+        let icon = crate::view::card_icon(&notification);
+        // The icon has its own copy of the pixels, and nothing else reads them.
+        notification
+            .hints
+            .retain(|hint| !matches!(hint, Hint::Image(Image::Data { .. })));
+        Self {
+            notification,
+            plain_body,
+            icon,
+        }
+    }
+}
+
+impl Deref for Listed {
+    type Target = Notification;
+
+    fn deref(&self) -> &Notification {
+        &self.notification
+    }
+}
+
 /// Adds a notification at the front, or replaces the one with the same id.
-pub fn insert(list: &mut Vec<Notification>, notification: Notification) {
+pub fn insert(list: &mut Vec<Listed>, notification: Notification) {
     list.retain(|old| old.id != notification.id);
-    list.insert(0, notification);
+    list.insert(0, Listed::new(notification));
     list.truncate(KEEP);
 }
 
@@ -196,5 +235,40 @@ pub async fn close(ids: Vec<u32>) {
     .await;
     if let Err(err) = result {
         tracing::error!("cannot close notifications: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notification(id: u32, body: &str) -> Notification {
+        Notification {
+            id,
+            app_name: String::new(),
+            app_icon: String::new(),
+            summary: String::new(),
+            body: body.into(),
+            actions: Vec::new(),
+            hints: vec![Hint::Image(Image::Data {
+                width: 1,
+                height: 1,
+                data: vec![0; 4],
+            })],
+            expire_timeout: 0,
+            time: std::time::SystemTime::now(),
+        }
+    }
+
+    #[test]
+    fn prepared_once_on_arrival() {
+        let mut list = Vec::new();
+        insert(&mut list, notification(1, "<b>old</b>"));
+        insert(&mut list, notification(2, "other"));
+        insert(&mut list, notification(1, "<b>new</b> text"));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].plain_body, "new text");
+        assert!(list[0].icon.is_some());
+        assert!(list[0].image().is_none());
     }
 }
