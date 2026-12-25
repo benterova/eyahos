@@ -39,3 +39,7 @@ sctk = { package = "smithay-client-toolkit", version = "0.20.0" }
 [patch."https://github.com/pop-os/cosmic-protocols"]
 cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols//", rev = "c0cff4d" }
 cosmic-client-toolkit = { git = "https://github.com/pop-os/cosmic-protocols//", rev = "c0cff4d" }
+
+# Upstream blocking 1.7.0 can leave its threads stuck; this is it with the fix.
+[patch.crates-io]
+blocking = { git = "https://github.com/benterova/blocking", rev = "879a04b9709a5347dd528cf2d51caab6dcbfd24a" }

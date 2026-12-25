@@ -53,8 +53,9 @@ fn device_detail(device: &Device) -> String {
     }
 }
 
-fn device_line(device: &Device) -> Element<'_, Message> {
-    let address = device.addresses.first().cloned().unwrap_or_default();
+fn device_line(device: &Device, narrow: bool) -> Element<'_, Message> {
+    // Without room, the name matters more. The address is on the page of the device.
+    let address = (!narrow).then(|| device.addresses.first().cloned().unwrap_or_default());
     let dot = container(widget::space::horizontal().width(10).height(10)).class(
         theme::Container::custom({
             let online = device.online;
@@ -75,7 +76,7 @@ fn device_line(device: &Device) -> Element<'_, Message> {
         }),
     );
     let end = row::with_capacity(2)
-        .push(faded(text::body(address)))
+        .push_maybe(address.map(|address| faded(text::body(address))))
         .push(dot)
         .spacing(16)
         .align_y(Alignment::Center);
@@ -347,6 +348,12 @@ impl App {
         if self.wide {
             return stack(links).into();
         }
+        if self.narrow {
+            return links
+                .into_iter()
+                .fold(column::with_capacity(4).spacing(GAP), column::Column::push)
+                .into();
+        }
         // Two beside each other in portrait, so that the devices are on the same screen.
         let mut rows = column::with_capacity(2).spacing(GAP);
         let mut links = links.into_iter();
@@ -435,7 +442,11 @@ impl App {
         if found.is_empty() {
             items.push(note(fl!("no-match")));
         }
-        items.extend(found.into_iter().map(device_line));
+        items.extend(
+            found
+                .into_iter()
+                .map(|device| device_line(device, self.narrow)),
+        );
         stack(items).into()
     }
 
@@ -603,7 +614,11 @@ impl App {
         let user = widget::text_input(fl!("ssh-user"), self.ssh_user.as_str())
             .on_input(Message::SshUser)
             .padding([12, 14])
-            .width(180);
+            .width(if self.narrow {
+                Length::Fill
+            } else {
+                Length::Fixed(180.0)
+            });
         let words = column::with_capacity(2)
             .push(one_line(text::heading(fl!("ssh"))))
             .push(faded(text::body(fl!("ssh-note"))))
@@ -624,6 +639,10 @@ impl App {
         .width(Length::Fill)
         .height(crate::look::ROW)
         .on_press(Message::Ssh(target));
+        if self.narrow {
+            let user = container(user).padding([0.0, 18.0, 12.0, 18.0]);
+            return card(column::with_capacity(2).push(press).push(user)).into();
+        }
         card(
             row::with_capacity(2)
                 .push(press)

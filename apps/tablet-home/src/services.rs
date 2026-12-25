@@ -403,6 +403,11 @@ async fn media(
             Some(Ok(change)) = changes.next() => {
                 let Some(sender) = change.header().sender().map(ToString::to_string) else { continue };
                 let Some(at) = players.iter().position(|(owner, _)| *owner == sender) else { continue };
+                type Body = (String, HashMap<String, OwnedVariant>, Vec<String>);
+                let Ok((interface, changed, missing)) = change.body().deserialize::<Body>() else { continue };
+                if !worth_reading(&interface, changed.keys().chain(&missing)) {
+                    continue;
+                }
                 let (owner, old) = players.remove(at);
                 match read_player(session, &old.player, Some(&old)).await {
                     Some(player) if player.playing => players.push((owner, player)),
@@ -430,6 +435,12 @@ async fn media(
             else => return Ok(()),
         }
     }
+}
+
+/// Whether a change of a player matters here. Some players announce their position all the time while they play, which
+/// is not shown. The name of the player and whether it can show its window are on the other interface.
+fn worth_reading<'a>(interface: &str, mut names: impl Iterator<Item = &'a String>) -> bool {
+    interface == ROOT || (interface == PLAYER && names.any(|name| name != "Position"))
 }
 
 /// `old` is what was known of the player before.
@@ -709,6 +720,26 @@ fn removable(mountinfo: &str) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_position_alone_is_not_worth_reading() {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(!worth_reading(PLAYER, names(&["Position"]).iter()));
+        assert!(!worth_reading(
+            "org.mpris.MediaPlayer2.TrackList",
+            names(&["Tracks"]).iter()
+        ));
+        assert!(worth_reading(ROOT, names(&["CanRaise"]).iter()));
+        assert!(worth_reading(
+            PLAYER,
+            names(&["Position", "Metadata"]).iter()
+        ));
+    }
 
     #[test]
     fn addresses_become_paths() {

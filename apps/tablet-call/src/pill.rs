@@ -13,6 +13,8 @@ use cosmic::iced::{Background, Color};
 use cosmic::{Element, Renderer, Theme};
 use std::time::{Duration, Instant};
 
+/// How long the pill takes to appear.
+const APPEAR: Duration = Duration::from_millis(240);
 const LONG_PRESS: Duration = Duration::from_millis(500);
 /// Movement below this still counts as holding still.
 const SLOP: f32 = 12.0;
@@ -30,8 +32,8 @@ pub struct Pill<'a, Message> {
     pub content: Element<'a, Message>,
     pub colors: fn(&Theme, muted: bool) -> Colors,
     pub muted: bool,
-    /// How much of the pill has appeared, from 0 to 1.
-    pub shown: f32,
+    /// When the pill began to appear. Nothing while there is no call.
+    pub appeared: Option<Instant>,
     /// Sent when the finger comes down. Until it is lifted, the windows may already have changed.
     pub on_press: Message,
     /// Both get the place of the pill, where the popup goes.
@@ -73,6 +75,12 @@ fn classify(event: &Event, cursor: mouse::Cursor) -> Input {
         Event::Mouse(Mouse::ButtonReleased(Left)) => Input::Up(None),
         _ => Input::Other,
     }
+}
+
+/// How much of the pill is visible, from 0 to 1, this long after it began to appear.
+fn shown(since: Duration) -> f32 {
+    let part = since.as_secs_f32() / APPEAR.as_secs_f32();
+    1.0 - (1.0 - part.min(1.0)).powi(3)
 }
 
 impl<Message: Clone> Widget<Message, Theme, Renderer> for Pill<'_, Message> {
@@ -120,6 +128,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pill<'_, Message> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        // One step for each frame of the screen, without building the view again.
+        if matches!(event, Event::Window(window::Event::RedrawRequested(_)))
+            && self.appeared.is_some_and(|at| at.elapsed() < APPEAR)
+        {
+            shell.request_redraw();
+        }
         if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event
             && cursor.is_over(bounds)
         {
@@ -206,9 +220,10 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pill<'_, Message> {
     ) {
         let state = tree.state.downcast_ref::<State>();
         let colors = (self.colors)(theme, self.muted);
+        let shown = self.appeared.map_or(0.0, |at| shown(at.elapsed()));
         let bounds = layout.bounds();
         let height = (bounds.height - 2.0 * INSET).max(1.0);
-        let width = height + (bounds.width - height).max(0.0) * self.shown;
+        let width = height + (bounds.width - height).max(0.0) * shown;
         // Grows from the middle, so that it looks right on both sides of the panel.
         let pill = Rectangle {
             x: bounds.x + (bounds.width - width) / 2.0,
@@ -229,8 +244,8 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pill<'_, Message> {
             },
             ..Quad::default()
         };
-        renderer.fill_quad(quad, Background::Color(fill.scale_alpha(self.shown)));
-        let on = colors.on.scale_alpha(self.shown);
+        renderer.fill_quad(quad, Background::Color(fill.scale_alpha(shown)));
+        let on = colors.on.scale_alpha(shown);
         let style = renderer::Style {
             icon_color: on,
             text_color: on,
@@ -253,5 +268,18 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pill<'_, Message> {
 impl<'a, Message: Clone + 'a> From<Pill<'a, Message>> for Element<'a, Message> {
     fn from(pill: Pill<'a, Message>) -> Self {
         Element::new(pill)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pill_appears_and_then_stays() {
+        assert_eq!(shown(Duration::ZERO), 0.0);
+        assert!(shown(APPEAR / 2) > 0.5);
+        assert_eq!(shown(APPEAR), 1.0);
+        assert_eq!(shown(APPEAR * 10), 1.0);
     }
 }

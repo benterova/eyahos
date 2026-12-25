@@ -137,6 +137,8 @@ pub struct App {
     pub page: Page,
     pub search: String,
     pub wide: bool,
+    /// A split screen, too narrow for two things beside each other
+    pub narrow: bool,
     pub toasts: Toasts<Message>,
     pub asks_logout: bool,
     /// Where the switch goes, until tailscaled says that it is there
@@ -476,6 +478,7 @@ impl cosmic::Application for App {
             page: Page::Devices,
             search: String::new(),
             wide: true,
+            narrow: false,
             toasts: Toasts::new(Message::CloseToast),
             asks_logout: false,
             target: None,
@@ -513,6 +516,7 @@ impl cosmic::Application for App {
 
     fn on_window_resize(&mut self, _id: window::Id, width: f32, height: f32) {
         self.wide = width > height && width >= 900.0;
+        self.narrow = width < 560.0;
     }
 
     fn dbus_activation(&mut self, message: cosmic::dbus_activation::Message) -> Task<Message> {

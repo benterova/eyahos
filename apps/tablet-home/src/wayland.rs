@@ -391,6 +391,12 @@ impl App {
                 .state
                 .contains(&zcosmic_toplevel_handle_v1::State::Activated),
         };
+        if let Some(leads_elsewhere) = self.ui.state.retitled(&window) {
+            if leads_elsewhere {
+                self.touch_time();
+            }
+            return;
+        }
         self.touch_time();
         let (id, active, now) = (window.id, window.active, self.ui.state.now);
         let changed = self.ui.state.window_changed(window);
@@ -533,6 +539,10 @@ impl App {
         }
         self.sync_keyboard();
         self.sync_text_input();
+        if let Some(surfaces) = &mut self.surfaces {
+            surfaces.home.trim(now);
+            surfaces.sheet.trim(now);
+        }
         self.set_timer(now);
     }
 
@@ -619,8 +629,13 @@ impl App {
             .waiting
             .filter(|_| self.dirty || self.moving)
             .map(|since| since + FRAME_LIMIT);
+        let trim = self.surfaces.as_ref().and_then(|surfaces| {
+            let both = [&surfaces.home, &surfaces.sheet];
+            both.into_iter().filter_map(Surface::trim_at).min()
+        });
         let next = [
             Some(minute),
+            trim,
             frame,
             self.reload_at,
             self.ui.state.next_wake(),

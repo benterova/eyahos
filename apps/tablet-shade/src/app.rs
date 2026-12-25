@@ -3,7 +3,7 @@
 use crate::apps::App;
 use crate::deck::{self, Deck, Way};
 use crate::mpris;
-use crate::notifications::{self, NotificationsAppletProxy};
+use crate::notifications::{self, Listed, NotificationsAppletProxy};
 use crate::system::{self, Radio, Volume, VolumeEvent, VolumeRequest};
 use crate::tailscale;
 use cosmic::app::{Core, CosmicFlags, Task};
@@ -18,7 +18,6 @@ use cosmic::iced::runtime::platform_specific::wayland::layer_surface::SctkLayerS
 use cosmic::iced::window::Id as SurfaceId;
 use cosmic::iced::{Subscription, stream};
 use cosmic::{Element, dbus_activation};
-use cosmic_notifications_util::Notification;
 use cosmic_settings_daemon_subscription as settings_daemon;
 use cosmic_settings_upower_subscription::device::{DeviceDbusEvent, device_subscription};
 use std::process::Command as Process;
@@ -279,7 +278,7 @@ pub struct Shade {
     pub motion: bool,
 
     applet: Option<NotificationsAppletProxy<'static>>,
-    pub notifications: Vec<Notification>,
+    pub notifications: Vec<Listed>,
     /// Closed notifications whose cards are still on their way out.
     pub leaving: Vec<u32>,
     pub media: Deck,
@@ -820,7 +819,7 @@ impl cosmic::Application for Shade {
                     .notifications
                     .iter()
                     .find(|n| n.id == id)
-                    .and_then(notifications::default_action)
+                    .and_then(|n| notifications::default_action(n))
                     .map(ToString::to_string);
                 if let Some(action) = action {
                     return self.invoke(id, action);

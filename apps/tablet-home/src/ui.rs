@@ -558,6 +558,31 @@ impl State {
         })
     }
 
+    /// Takes a window of which at most the title is new, while no title is on the screen. Browsers change theirs all
+    /// the time, and then it only matters for finding the window of the player. Returns `None` for any other change,
+    /// which is for `window_changed`, and otherwise whether the player now leads somewhere else.
+    pub fn retitled(&mut self, window: &Window) -> Option<bool> {
+        let active = self.tasks.active() == Some(window.id);
+        if self.task_area().is_some() || window.active != active {
+            return None;
+        }
+        let task = self.tasks.find(window.id)?;
+        if task.app_id != window.app_id {
+            return None;
+        }
+        if task.title == window.title {
+            return Some(false);
+        }
+        let leads = |player: &(Option<Arc<App>>, Option<u32>)| {
+            (player.0.as_ref().map(|app| app.id.clone()), player.1)
+        };
+        let before = leads(&self.player);
+        let screen = self.size.0 / self.size.1.max(1.0);
+        self.tasks.update(window.clone(), screen, self.now);
+        self.find_player();
+        Some(leads(&self.player) != before)
+    }
+
     /// Returns whether the window became active or stopped being so.
     pub fn window_changed(&mut self, window: Window) -> bool {
         let screen = self.size.0 / self.size.1.max(1.0);
@@ -2488,6 +2513,34 @@ mod tests {
             active,
             ..Window::default()
         });
+    }
+
+    #[test]
+    fn a_new_title_alone_is_not_drawn() {
+        let mut state = state();
+        open_window(&mut state, 1, false);
+        let mut window = Window {
+            id: 1,
+            title: "new".into(),
+            ..Window::default()
+        };
+        assert_eq!(state.retitled(&window), Some(false));
+        assert_eq!(state.tasks.find(1).unwrap().title, "new");
+        window.active = true;
+        assert_eq!(state.retitled(&window), None);
+        window.active = false;
+        window.app_id = "other".into();
+        assert_eq!(state.retitled(&window), None);
+        window.id = 2;
+        assert_eq!(state.retitled(&window), None);
+        // In the row of open windows the title is shown.
+        state.config.show_windows = true;
+        window = Window {
+            id: 1,
+            ..Window::default()
+        };
+        assert!(state.task_area().is_some());
+        assert_eq!(state.retitled(&window), None);
     }
 
     #[test]
