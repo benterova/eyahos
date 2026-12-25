@@ -11,7 +11,7 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t
 # A stand-in for a program from pop-os, with a lock that names the toolkit in the ways Cargo writes it.
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$t/up.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/pop-os/up
 old=0000000000000000000000000000000000000000
-for u in 'libcosmic' 'libcosmic.git' 'libcosmic?branch=x'; do
+for u in 'libcosmic' 'libcosmic/' 'libcosmic.git' 'libcosmic?branch=x' 'libcosmic/?branch=x'; do
   printf 'source = "git+https://github.com/pop-os/%s#%s"\n' "$u" $old
 done > "$t/up/Cargo.lock"
 git -C "$t/up" init -q; git -C "$t/up" add .; git -C "$t/up" commit -qm one; git -C "$t/up" config uploadpack.allowAnySHA1InWant true
@@ -22,11 +22,11 @@ build() { "$r/scripts/build-rust.sh" "$@" >/dev/null; }
 
 build up; [ "$(runs)" = 1 ] || fail "not built"
 toolkit=$(sed -n 's/^TOOLKIT=\([0-9a-f]*\).*/\1/p' "$r/scripts/fetch.sh")
-[ "$(grep -c "#$toolkit\"" "$t/work/src/up/Cargo.lock")" = 3 ] || fail "a lock line kept the old toolkit"
+[ "$(grep -c "#$toolkit\"" "$t/work/src/up/Cargo.lock")" = 5 ] || fail "a lock line kept the old toolkit"
 build up; [ "$(runs)" = 1 ] || fail "built again without a change"
 sed -i "s/^TOOLKIT=[0-9a-f]*/TOOLKIT=$(printf '1%.0s' {1..40})/" "$r/scripts/fetch.sh"
 build up; [ "$(runs)" = 2 ] || fail "not built again after a new toolkit"
-[ "$(grep -c '#1111111111' "$t/work/src/up/Cargo.lock")" = 3 ] || fail "the lock kept the old toolkit"
+[ "$(grep -c '#1111111111' "$t/work/src/up/Cargo.lock")" = 5 ] || fail "the lock kept the old toolkit"
 echo '# changed' >> "$r/packaging/desktop/toolkit.toml"
 build up; [ "$(runs)" = 3 ] || fail "not built again after a new toolkit.toml"
 echo '# another flag' >> "$r/scripts/common.sh"

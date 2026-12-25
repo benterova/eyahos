@@ -15,7 +15,9 @@ get() {
   # Four COSMIC programs are unchanged. They only get the toolkit of the tablet, like the changed ones.
   if grep -q 'pop-os/libcosmic' "$d/Cargo.lock" 2>/dev/null && [[ $url = https://github.com/pop-os/* ]]; then
     mkdir -p "$d/.cargo"; cp "$REPO/packaging/desktop/toolkit.toml" "$d/.cargo/config.toml"
-    sed -i -E "s|(pop-os/libcosmic(\.git)?(\?[a-z]+=[^#\"]*)?#)[0-9a-f]{40}|\1$TOOLKIT|" "$d/Cargo.lock"
+    # Some locks have a slash after the name, as the launcher does.
+    sed -i -E "s|(pop-os/libcosmic(\.git)?/?(\?[a-z]+=[^#\"]*)?#)[0-9a-f]{40}|\1$TOOLKIT|" "$d/Cargo.lock"
+    ! grep 'pop-os/libcosmic[^"]*#' "$d/Cargo.lock" | grep -qv "#$TOOLKIT" || die "$name: its Cargo.lock still names another toolkit"
   fi
   echo "$stamp" > "$d/.eyahos-rev"; echo "fetched $name ${rev:0:10}"
 }
