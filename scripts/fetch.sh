@@ -2,7 +2,7 @@
 # Download components at their pinned commits into work/src. Usage: fetch.sh <name or group>...
 . "$(dirname "$0")/common.sh"
 mkdir -p "$WORK/src"
-TOOLKIT=d2689d4c8faa26abd1f8429d99696ba4725c9117   # benterova/libcosmic, branch eyahos-shell
+TOOLKIT=33282aa6a343cc52c0dae8389134d5a59c480360   # benterova/libcosmic, branch eyahos
 get() {
   local name=$1 url=$2 rev=$3 d="$WORK/src/$1" stamp=$3
   # Sources from pop-os are changed below, so another toolkit means another source.
