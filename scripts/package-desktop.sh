@@ -11,12 +11,13 @@ inst() { local d=$1; shift; cd "$d"; n=$(basename "$d"); just rootdir="$S" prefi
 for c in cosmic-comp cosmic-session cosmic-settings-daemon cosmic-panel cosmic-applets cosmic-applibrary cosmic-osk cosmic-osd cosmic-workspaces-epoch cosmic-idle \
   xdg-desktop-portal-cosmic cosmic-screenshot cosmic-settings cosmic-files cosmic-term cosmic-edit cosmic-store cosmic-player cosmic-viewer cosmic-monitor \
   cosmic-launcher cosmic-notifications cosmic-bg cosmic-randr cosmic-icons; do inst "$SRC/$c" install; done
-inst "$SRC/cosmic-greeter" install-debian
 for c in tablet-shade tablet-call tablet-tailscale; do inst "$REPO/apps/$c" install; done
 exit $bad'
 T="$WORK/target/aarch64-unknown-linux-gnu/release"
 # The linker flags of common.sh can get lost without any error, so look at one program
 [[ $(box -- aarch64-linux-gnu-readelf -SW "$T/cosmic-comp") == *.relr.dyn* ]] || die "cosmic-comp has no packed relocations"
+# Only the lock screen: the tablet logs in through cosmic-tablet.service, so the greeter daemon and its start script have no use
+install -Dm755 "$T/cosmic-greeter" -t "$P/usr/bin"
 # pop-launcher installs plugins with links to the PC, so this is done by hand
 install -Dm755 "$T/pop-launcher-bin" "$P/usr/bin/pop-launcher"
 for p in calc cosmic_toplevel desktop_entries files find pop_shell pulse recent scripts terminal web; do
