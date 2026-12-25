@@ -10,7 +10,7 @@ As of 24 December 2026, version 0.1.0. "The first tablet" is one SM-X210 with bo
 | `./eyahos backup` and `./eyahos install` | Tested against a simulated tablet (`tests/rescue.sh`), including the cases where they must refuse. **Not on a real tablet** |
 | `./eyahos flash` | **Not run on a real tablet.** It runs the same Heimdall command that was used by hand |
 | `./eyahos firmware` | Tested with `X210XXU2CXE6`. All files are identical to the ones that the first tablet uses |
-| A system made by `./eyahos image` | **Never started on a tablet** |
+| A system made by `./eyahos image` | Starts in an emulated ARM computer with the kernel and start-up files that GitHub built: login, SSH keys, firewall, growing to the full disk. The emulator has no tablet hardware, so the desktop, modem and battery parts could not run there. **Never started on a tablet** |
 | Other bootloader revisions, other regions | Not tested |
 | Going back to Android | Not tested |
 

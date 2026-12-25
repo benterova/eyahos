@@ -67,7 +67,7 @@ Otherwise build it. That takes several hours, and can be interrupted and started
 ./eyahos build
 ```
 
-Then make the system for your tablet, about 20 minutes:
+Then make the system for your tablet. The first time takes about 20 minutes, later about 5:
 
 ```sh
 ./eyahos image

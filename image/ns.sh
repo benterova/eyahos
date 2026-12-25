@@ -13,7 +13,7 @@ mount --bind "$NS_ROOT" "$NS_ROOT"; cd "$NS_ROOT"; mkdir -p proc sys dev tmp run
 mount -t proc proc proc
 mount -t tmpfs -o mode=0755 tmpfs dev; mkdir -p dev/pts dev/shm; chmod 1777 dev/shm; mount -t devpts devpts dev/pts -o newinstance,ptmxmode=0666; ln -s pts/ptmx dev/ptmx
 for n in null zero full random urandom tty; do touch dev/$n; mount --bind /dev/$n dev/$n; done
-ln -s /proc/self/fd dev/fd
+ln -s /proc/self/fd dev/fd; for n in 0:stdin 1:stdout 2:stderr; do ln -s "/proc/self/fd/${n%:*}" "dev/${n#*:}"; done
 mount -t tmpfs -o mode=0755 tmpfs run
 mkdir -p run/resolv; cp -L /etc/resolv.conf run/resolv/r
 [ -e etc/resolv.conf ] || touch etc/resolv.conf
