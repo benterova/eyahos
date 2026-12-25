@@ -8,7 +8,7 @@ set -euo pipefail
 H="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; R="${ROOT:-}"
 [ -n "$R" ] || [ "$(id -u)" = 0 ] || { echo "Run it with pkexec." >&2; exit 1; }
 LIB="$R/usr/lib/eyahos"; UNIT="$R/etc/systemd/system/eyahos-stop.service"; DROP="$R/etc/systemd/system/cosmic-tablet.service.d/10-eyahos.conf"
-reload() { [ -n "$R" ] || systemctl daemon-reload; }
+reload() { [ -n "$R" ] || [ ! -d /run/systemd/system ] || systemctl daemon-reload; }
 if [ "${1:-}" = --undo ]; then
   for t in poweroff reboot halt; do rm -f "$R/etc/systemd/system/$t.target.wants/eyahos-stop.service"; done
   rm -f "$UNIT" "$DROP" "$LIB/eyahos-splash" "$LIB/eyahos_panic.ko"
