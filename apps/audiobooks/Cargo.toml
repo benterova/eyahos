@@ -1,0 +1,57 @@
+[package]
+name = "audiobooks"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "GPL-3.0-only"
+description = "Audiobook library and player for COSMIC on touch tablets"
+
+# Two programs share the library in src/. `audiobooks` is the window. `audiobooks-player` plays, has no window and needs
+# little memory. It stays when the window is closed, and a crash of one of them does not take the other one down.
+[[bin]]
+name = "audiobooks"
+path = "src/bin/audiobooks/main.rs"
+
+[[bin]]
+name = "audiobooks-player"
+path = "src/bin/audiobooks-player.rs"
+
+[dependencies]
+# Tags, containers and audio. All of it is Rust; the files come from the internet.
+lofty = "0.26"
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "alac", "all-meta", "flac", "isomp4", "mp3", "ogg", "opt-simd", "pcm", "vorbis", "wav"] }
+symphonia-opus = "0.1.3"
+# HE-AAC, which Symphonia does not decode. Without its SIMD feature the crate contains no unsafe code.
+rusty_aac = { version = "2.3.1", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
+# Output
+pipewire = { version = "0.10.1", features = ["v0_3_49"] }
+rtrb = "0.3"
+# Draws the names on covers. It is the version that iced uses.
+cosmic-text = "0.19"
+# The rest
+futures-util = "0.3"
+notify = "8.2"
+rustix = { version = "1.1", features = ["fs", "process"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+tokio = { version = "1.49", features = ["macros", "rt", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
+zbus = { version = "6.0", default-features = false, features = ["tokio"] }
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic.git"
+default-features = false
+features = ["advanced-shaping", "dbus-config", "multi-window", "single-instance", "surface-message", "tokio", "wayland", "wgpu", "winit", "xdg-portal"]
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
