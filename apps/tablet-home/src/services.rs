@@ -437,10 +437,10 @@ async fn media(
     }
 }
 
-/// Whether a change of a player can show here. Some players announce their position all the time while they play,
-/// which is not shown.
+/// Whether a change of a player matters here. Some players announce their position all the time while they play, which
+/// is not shown. The name of the player and whether it can show its window are on the other interface.
 fn worth_reading<'a>(interface: &str, mut names: impl Iterator<Item = &'a String>) -> bool {
-    interface == PLAYER && names.any(|name| name != "Position")
+    interface == ROOT || (interface == PLAYER && names.any(|name| name != "Position"))
 }
 
 /// `old` is what was known of the player before.
@@ -730,7 +730,11 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert!(!worth_reading(PLAYER, names(&["Position"]).iter()));
-        assert!(!worth_reading(ROOT, names(&["Identity"]).iter()));
+        assert!(!worth_reading(
+            "org.mpris.MediaPlayer2.TrackList",
+            names(&["Tracks"]).iter()
+        ));
+        assert!(worth_reading(ROOT, names(&["CanRaise"]).iter()));
         assert!(worth_reading(
             PLAYER,
             names(&["Position", "Metadata"]).iter()
