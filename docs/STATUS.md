@@ -16,6 +16,10 @@ As of 24 December 2026, version 0.1.0. "The first tablet" is one SM-X210 with bo
 
 If you are the first to try one of these, please open an issue and say how it went.
 
+## Changes not yet tried on a tablet
+
+The larger panel buttons, the warm start recording, the smaller Noto set, opening the launcher and overview through D-Bus, packed relocations, one codegen unit and fat LTO, System Monitor without the NVIDIA library, and the package without the greeter daemon and some launcher plugins. No package or image has been built with them.
+
 ## Hardware
 
 "Works" means that it worked on the first tablet with the same sources. That tablet was set up step by step, not from the image of this repository.
