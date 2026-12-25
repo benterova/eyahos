@@ -21,6 +21,14 @@ pub fn gpu_floor(mhz: Option<u64>) {
     }
 }
 
+/// Highest clock of the graphics processor. The kernel has no cooling for it below its emergency stop.
+pub fn gpu_ceiling(mhz: Option<u64>) {
+    let fastest = || std::fs::read_to_string(format!("{GPU}/available_frequencies")).ok()?.split_whitespace().filter_map(|f| f.parse::<u64>().ok()).max();
+    if let Some(hz) = mhz.map(|m| m * 1_000_000).or_else(fastest) {
+        write(Path::new(GPU), "max_freq", hz)
+    }
+}
+
 /// The clock of the graphics processor at this moment, in MHz.
 pub fn gpu_clock() -> Option<f64> {
     Some(std::fs::read_to_string(format!("{GPU}/cur_freq")).ok()?.trim().parse::<f64>().ok()? / 1e6)
@@ -109,6 +117,7 @@ pub fn reclaim(dir: &Path, percent: u64, graphics: bool) {
 /// Back to the kernel's defaults everywhere. Also runs after a crash, from the service file.
 pub fn reset(uid: u32) {
     gpu_floor(None);
+    gpu_ceiling(None);
     idle_governor("menu");
     crate::screen::restore(uid);
     crate::memory::reset();

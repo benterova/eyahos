@@ -150,6 +150,9 @@ impl Engine {
             if h != self.hot && self.verbose {
                 println!("heat {h}: {} degrees, battery {}", self.degrees, self.battery.temp)
             }
+            if h != self.hot {
+                cg::gpu_ceiling([None, Some(650), Some(390)][h.min(2) as usize])
+            }
             self.hot = h;
         }
     }
@@ -159,7 +162,7 @@ impl Engine {
         let fast = self.mode == Mode::Performance;
         if self.boosted() {
             let (top, shell, gpu) = (self.cfg.boost_top, self.cfg.boost_shell, self.cfg.boost_gpu_mhz);
-            let (top, shell, gpu) = if fast { (top.max(80), shell.max(45), gpu.max(770)) } else { (top, shell, gpu) };
+            let (top, shell, gpu) = if fast { (top.max(80), shell.max(45), gpu.max(650)) } else { (top, shell, gpu) };
             return Help { top: top.min(CPU[c.cpu]), helpers: top.min(CPU[c.cpu]), shell: shell.min(CPU[c.cpu]), gpu: gpu.min(GPU[c.gpu]), wake: self.cfg.boost_wake_latency > 0 };
         }
         let Some(r) = &self.run else { return Help { shell: self.cfg.base_shell, ..Default::default() } };

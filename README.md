@@ -63,7 +63,7 @@ and 30 % for the desktop 1 and 0 (of 300 and 327). By the energy model that cost
 - After 20 quiet seconds it tries one step less. If pictures go missing, it goes back and waits twice as long before trying again. These doubling waits are what prevents swinging.
 - 30 pictures per second or fewer need no help at all, so the wake-up limit goes away too.
 
-**Limits.** From 68 degrees (chip) or 41 (battery) it gives at most 45 % and 650 MHz, from 78 or 45 degrees nothing. The kernel starts at 90. Below 15 % charge it works like Saver.
+**Limits.** From 68 degrees (chip) or 41 (battery) it gives at most 45 % and 650 MHz, from 78 or 45 degrees nothing. The kernel does not slow anything down: our device tree has no cooling-maps, so its 90 degree trip points have no effect and only the 110 degree shutdown remains (found 2026-12-24). The processor also has its own limiter in hardware. Below 15 % charge it works like Saver.
 
 **When something breaks.** A missing or senseless sensor changes nothing: then only the boosts work, as in 0.1. systemd runs `foregroundd --reset` after
 every end, also a crash. What was learned is one short file, `/var/lib/foregroundd/learned`: at most 64 lines with the application's identifier, two step numbers, the rate and the day.

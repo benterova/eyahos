@@ -6,7 +6,8 @@
 
 /// Lowest speed of the processor for the application in front, in percent, and of the graphics processor in MHz.
 pub const CPU: [u64; 5] = [0, 30, 45, 60, 80];
-pub const GPU: [u64; 5] = [0, 490, 650, 770, 900];
+/// These are real rates: until `gta9pwifi_gpuclk` corrected the clock, the chip ran at half of what the kernel said.
+pub const GPU: [u64; 5] = [0, 390, 490, 650, 840];
 
 /// Pictures per second that videos and animations have. Anything in between is either late or irregular by nature.
 const RATES: [f64; 9] = [24.0, 25.0, 30.0, 48.0, 50.0, 60.0, 72.0, 90.0, 120.0];
