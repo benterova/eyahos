@@ -20,7 +20,7 @@ cosmic-edit	https://github.com/benterova/cosmic-edit	9bd4b2a3bef4efc751db4967cff
 cosmic-store	https://github.com/benterova/cosmic-store	35c4de12001c0efb756d84a8b85ccb96fb80edea	desktop	1.95	-	https://github.com/pop-os/cosmic-store
 cosmic-player	https://github.com/benterova/cosmic-player	89da9294789c5d014b4539b55bb7e2e1b22446fe	desktop	1.95	-	https://github.com/pop-os/cosmic-player
 cosmic-viewer	https://github.com/benterova/cosmic-viewer	a3d8182a35b01c80ebb1369d1eed4036fe67aa9b	desktop	1.95	-	https://github.com/pop-os/cosmic-viewer
-cosmic-monitor	https://github.com/benterova/cosmic-monitor	b923c6671dc72491c8a57c25571308a1550a8f8a	desktop	1.95	-	https://github.com/pop-os/cosmic-monitor
+cosmic-monitor	https://github.com/benterova/cosmic-monitor	b923c6671dc72491c8a57c25571308a1550a8f8a	desktop	1.95	--no-default-features --features dbus-config,wayland,wgpu	https://github.com/pop-os/cosmic-monitor
 cosmic-launcher	https://github.com/pop-os/cosmic-launcher	dc4be6132f74bab898e855372243576a270ac80d	desktop	1.95	-	https://github.com/pop-os/cosmic-launcher
 cosmic-notifications	https://github.com/pop-os/cosmic-notifications	ec04a74d4f68be668d4b4b1e8f6a78ea413e167c	desktop	1.95	-	https://github.com/pop-os/cosmic-notifications
 cosmic-bg	https://github.com/pop-os/cosmic-bg	54c39c4f387b1bdc3aecd75071342026b7d8aef3	desktop	1.95	-	https://github.com/pop-os/cosmic-bg
