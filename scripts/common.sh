@@ -28,7 +28,8 @@ RUST_ENV=(
   -e CARGO_PROFILE_RELEASE_LTO=thin -e CARGO_PROFILE_RELEASE_STRIP=symbols -e CARGO_NET_GIT_FETCH_WITH_CLI=true
   -e CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
   # cortex-a55 is the slow core of the Snapdragon 695. The fast cores run the same instructions.
-  -e "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-Ctarget-cpu=cortex-a55 -Clink-arg=-fuse-ld=mold"
+  # pack-relative-relocs: the table that the loader reads at each start takes 1 to 3 MB less. Needs glibc 2.36.
+  -e "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-Ctarget-cpu=cortex-a55 -Clink-arg=-fuse-ld=mold -Clink-arg=-Wl,-z,pack-relative-relocs"
   -e PKG_CONFIG_ALLOW_CROSS=1 -e PKG_CONFIG=aarch64-linux-gnu-pkg-config
   -e CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc -e CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++
   -e "BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_gnu=--target=aarch64-linux-gnu -I/usr/include/aarch64-linux-gnu"

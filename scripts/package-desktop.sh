@@ -15,6 +15,8 @@ inst "$SRC/cosmic-greeter" install-debian
 for c in tablet-shade tablet-call tablet-tailscale; do inst "$REPO/apps/$c" install; done
 exit $bad'
 T="$WORK/target/aarch64-unknown-linux-gnu/release"
+# The linker flags of common.sh can get lost without any error, so look at one program
+[[ $(box -- aarch64-linux-gnu-readelf -SW "$T/cosmic-comp") == *.relr.dyn* ]] || die "cosmic-comp has no packed relocations"
 # pop-launcher installs plugins with links to the PC, so this is done by hand
 install -Dm755 "$T/pop-launcher-bin" "$P/usr/bin/pop-launcher"
 for p in calc cosmic_toplevel desktop_entries files find pop_shell pulse recent scripts terminal web; do
