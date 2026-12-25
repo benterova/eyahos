@@ -11,6 +11,8 @@ It is Debian 13 with a current mainline kernel and the [COSMIC](https://github.c
 | ![Pull-down panel with quick settings and notifications](docs/images/panel.png) | ![On-screen keyboard](docs/images/keyboard.png) |
 | ![Audiobook player](docs/images/audiobooks.png) | ![YouTFast, a YouTube app](docs/images/youtfast.png) |
 
+![The boot animation: an egg that hatches](docs/images/boot.png)
+
 The pictures come from the test setup on a PC and show made-up data.
 
 ## Read this first

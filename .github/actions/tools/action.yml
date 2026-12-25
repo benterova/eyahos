@@ -1,0 +1,15 @@
+name: tools
+description: Free disk space, allow user namespaces and get the build container
+inputs:
+  image: { required: true, description: the build container }
+  token: { required: true, description: token for the registry }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env: { TOKEN: "${{ inputs.token }}", IMAGE_REF: "${{ inputs.image }}" }
+      run: |
+        sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /opt/hostedtoolcache/CodeQL
+        sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+        echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        docker pull -q "$IMAGE_REF"; docker tag "$IMAGE_REF" eyahos-build; df -h / | tail -1; uname -r

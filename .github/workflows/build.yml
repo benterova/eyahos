@@ -1,0 +1,163 @@
+# Builds everything that can be public: kernel, boot images, desktop and packages. A part is only built again when it changed.
+# The image itself is made on your own PC, because it contains Samsung's firmware and your passcode.
+# A tag such as v0.1.0 (the same as in VERSION) also makes a release, which ./eyahos download uses.
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["docs/**", "*.md"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+env:
+  JOBS: 4
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: write }
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      parts: ${{ steps.parts.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: parts
+        run: |
+          grep -v '^#' components.tsv | awk -F'\t' '$4=="desktop"{print $1}' | { cat; echo own; } | jq -Rnc '[inputs]' | sed 's/^/parts=/' >> "$GITHUB_OUTPUT"
+      - id: image
+        env: { TOKEN: "${{ github.token }}" }
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-build:$(sha256sum container/Dockerfile | cut -c1-16)"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker manifest inspect "$image" > /dev/null 2>&1 || { docker build -t "$image" container && docker push "$image"; }
+
+  check:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: read }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with: { image: "${{ needs.prepare.outputs.image }}", token: "${{ github.token }}" }
+      - run: docker run --rm -v "$PWD:/r:ro" -w /r eyahos-build shellcheck -x -S warning eyahos scripts/*.sh image/*.sh tests/*.sh system/panel/tab-panel system/sensors/tab-sensor-registry
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq busybox-static
+          tests/rescue.sh /usr/bin/busybox
+
+  rust:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: read }
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.prepare.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: |
+          if [ "${{ matrix.part }}" = own ]; then k="${{ hashFiles('apps/**', 'services/**') }}"; else k=$(awk -F'\t' '$1=="${{ matrix.part }}"' components.tsv | sha256sum | cut -c1-32); fi
+          echo "key=rust-${{ matrix.part }}-$k-${{ hashFiles('scripts/build-rust.sh', 'scripts/common.sh', 'scripts/fetch.sh', 'packaging/desktop/toolkit.toml', 'container/Dockerfile') }}" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with: { path: part.tar.zst, key: "${{ steps.key.outputs.key }}" }
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/tools
+        with: { image: "${{ needs.prepare.outputs.image }}", token: "${{ github.token }}" }
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          scripts/build-rust.sh "${{ matrix.part }}"
+          { find work/target/aarch64-unknown-linux-gnu/release -maxdepth 1 -type f -executable; find work/src -path '*/target/xdgen/*' -type f; } > files
+          test -s files; tar --zstd -cf part.tar.zst -T files
+      - if: failure()
+        run: tail -n 60 work/logs/*.log
+      - uses: actions/upload-artifact@v4
+        with: { name: "rust-${{ matrix.part }}", path: part.tar.zst, compression-level: 0, retention-days: 7 }
+
+  kernel:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions: { contents: read, packages: read }
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "rev=$(awk -F'\t' '$1=="gta9pwifi-linux"{print $3}' components.tsv)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: kernel.tar.zst
+          key: kernel-${{ steps.key.outputs.rev }}-${{ hashFiles('scripts/build-kernel.sh', 'scripts/common.sh', 'branding/boot/**', 'container/Dockerfile') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/tools
+        with: { image: "${{ needs.prepare.outputs.image }}", token: "${{ github.token }}" }
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/build-kernel.sh && tar --zstd -cf kernel.tar.zst out
+      - if: failure()
+        run: tail -n 60 work/logs/*.log
+      - uses: actions/upload-artifact@v4
+        with: { name: kernel, path: kernel.tar.zst, compression-level: 0, retention-days: 7 }
+
+  native:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: read }
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: native.tar.zst
+          key: native-${{ hashFiles('scripts/build-native.sh', 'scripts/common.sh', 'image/ns.sh', 'system/sensors/*.patch', 'system/cover/*.c', 'drivers/vaapi/src/**', 'container/Dockerfile') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/tools
+        with: { image: "${{ needs.prepare.outputs.image }}", token: "${{ github.token }}" }
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/build-native.sh && tar --zstd -cf native.tar.zst out
+      - if: failure()
+        run: tail -n 60 work/logs/*.log
+      - uses: actions/upload-artifact@v4
+        with: { name: native, path: native.tar.zst, compression-level: 0, retention-days: 7 }
+
+  package:
+    needs: [prepare, check, rust, kernel, native]
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: read }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tools
+        with: { image: "${{ needs.prepare.outputs.image }}", token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { path: parts }
+      - run: |
+          scripts/fetch.sh desktop data
+          for f in parts/*/*.tar.zst; do tar --zstd -xf "$f"; done
+          scripts/package-desktop.sh
+          v=$(cat VERSION); mkdir release
+          tar --zstd -cf "release/eyahos-$v-prebuilt.tar.zst" -C out kernel boot debs native
+          (cd release && sha256sum ./*.tar.zst | sed 's#\./##' > SHA256SUMS); ls -l release
+      - if: failure()
+        run: tail -n 40 work/logs/*.log
+      - uses: actions/upload-artifact@v4
+        with: { name: release, path: release, compression-level: 0, retention-days: 30 }
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: release, path: release }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+          gh release create "$GITHUB_REF_NAME" release/* --prerelease --title "eyahOS $(cat VERSION)" \
+            --notes "Built by GitHub from this tag. Contains no firmware. Read docs/STATUS.md for what was tested on a tablet, then docs/INSTALL.md."

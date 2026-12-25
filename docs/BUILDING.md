@@ -48,3 +48,13 @@ tests/rescue.sh /path/to/static/busybox      # backup and install, against a sim
 ## Other tablets
 
 The desktop part is not tied to this tablet: the packages should run on any arm64 device with Debian 13 and a working graphics driver. `system/` and the kernel are for the SM-X210. Look at each folder before you use it elsewhere, above all at `charge-guard`, `gpuclk` and `deepsleep`.
+
+## GitHub builds it too
+
+`.github/workflows/build.yml` builds the kernel, the desktop and the packages after every push to `main`. Only parts that changed are built again. To make a release, raise `VERSION`, commit, and push a tag with the same number:
+
+```sh
+git tag v0.1.1 && git push origin main v0.1.1
+```
+
+Then `./eyahos download` replaces `./eyahos build`. The image is always made on your own PC, because it contains Samsung's firmware and your passcode.

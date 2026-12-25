@@ -75,6 +75,7 @@ printf '#!/bin/sh\nset -e\n[ ! -d /run/systemd/system ] || systemctl daemon-relo
 chmod -R u+w,go+rX,go-w "$P"
 say "packing"
 box -- dpkg-deb --root-owner-group -Zzstd -z6 -b "$P" "$OUT/debs/eyahos-desktop_${V}_arm64.deb"
+mkdir -p "$OUT/native"; cp "$T/foregroundd" "$T/warmstart" "$OUT/native/"
 # Audiobooks is a package of its own
 P="$WORK/pkg-audiobooks"; rm -rf "$P"; mkdir -p "$P/DEBIAN"; S="$REPO/apps/audiobooks"; I=io.github.cosmic_ext.Audiobooks
 install -Dm755 -t "$P/usr/bin" "$T/audiobooks" "$T/audiobooks-player"

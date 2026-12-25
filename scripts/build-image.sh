@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Make the file system of the tablet from eyahos.conf, the packages, the kernel and your firmware. Result: out/eyahos-rootfs.ext4
-# Works without root rights: everything happens in a private user namespace.
+# Works without root rights: everything happens in a private user namespace. With --base it only prepares the plain Debian.
 . "$(dirname "$0")/common.sh"
 FW="${EYAHOS_FIRMWARE:-$REPO/firmware}"; T="$WORK/tree"; S="$WORK/stage"; O="$OUT/eyahos-rootfs.ext4"; V="$(cat "$REPO/VERSION")"
+ns() { unshare --user --map-root-user --map-auto "$@"; }
+mkdir -p "$WORK/bin"; [ -x "$WORK/bin/qemu-aarch64" ] || box -- cp /usr/bin/qemu-aarch64 "$WORK/bin/"
+export EYAHOS_QEMU="$WORK/bin/qemu-aarch64"
+
+if [ "${1:-}" != --base ]; then
 : "${TABLET_USER:=tablet}" "${TABLET_NAME:=eyahos}" "${TIMEZONE:=Etc/UTC}" "${LOCALE:=en_US.UTF-8}" "${EXTRAS=brave}"
 [ -f "$CONF" ] || die "copy eyahos.conf.example to eyahos.conf and fill it in first"
 [[ $TABLET_USER =~ ^[a-z][a-z0-9-]{0,30}$ && $TABLET_USER != root ]] || die "TABLET_USER must be a simple lower-case name"
@@ -11,10 +16,9 @@ FW="${EYAHOS_FIRMWARE:-$REPO/firmware}"; T="$WORK/tree"; S="$WORK/stage"; O="$OU
 [ -z "${SSH_KEY:-}" ] || { SSH_KEY="${SSH_KEY/#\~/$HOME}"; grep -qE '^(ssh|ecdsa|sk)-' "$SSH_KEY" 2>/dev/null || die "SSH_KEY is not a public key file"; }
 [ -s "$FW/firmware/qcom/sm6375/samsung/gta9pwifi/modem.mdt" ] || die "no firmware yet: run ./eyahos firmware <stock.zip>"
 for f in "$OUT/kernel/Image" "$OUT/debs/eyahos-desktop_${V}_arm64.deb" "$OUT/debs/eyahos-audiobooks_${V}_arm64.deb" "$OUT/native/tab-cover"; do [ -e "$f" ] || die "$f is missing: run ./eyahos build or ./eyahos download"; done
-ns() { unshare --user --map-root-user --map-auto "$@"; }
-mkdir -p "$WORK/bin"; [ -x "$WORK/bin/qemu-aarch64" ] || box -- cp /usr/bin/qemu-aarch64 "$WORK/bin/"
-export EYAHOS_QEMU="$WORK/bin/qemu-aarch64"
+fi
 
+read -r -d "" -a PKGS < "$REPO/image/packages.txt" || true
 BASE="$WORK/base"; stamp="$(sha256sum < "$REPO/image/packages.txt" | cut -c1-16)"
 if [ "$(cat "$WORK/base.stamp" 2>/dev/null)" != "$stamp" ]; then
   say "Debian 13 for arm64, log in $WORK/logs/base.log"
@@ -26,10 +30,11 @@ if [ "$(cat "$WORK/base.stamp" 2>/dev/null)" != "$stamp" ]; then
   "$REPO/image/ns.sh" "$BASE" sh -euc '
     printf "Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie trixie-updates\nComponents: main non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\nTypes: deb\nURIs: http://deb.debian.org/debian-security\nSuites: trixie-security\nComponents: main non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n" > /etc/apt/sources.list.d/debian.sources
     printf "#!/bin/sh\nexit 101\n" > /usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d; rm -f /etc/dpkg/dpkg.cfg.d/docker* /etc/apt/apt.conf.d/docker*
-    A="apt-get -y -q -o Dpkg::Options::=--force-confold"; $A update; $A full-upgrade; $A install --no-install-recommends "$@"; apt-get clean' _ $(cat "$REPO/image/packages.txt") \
+    A="apt-get -y -q -o Dpkg::Options::=--force-confold"; $A update; $A full-upgrade; $A install --no-install-recommends "$@"; apt-get clean' _ "${PKGS[@]}" \
     > "$WORK/logs/base.log" 2>&1 || { tail -20 "$WORK/logs/base.log"; die "Debian could not be installed"; }
   echo "$stamp" > "$WORK/base.stamp"
 fi
+[ "${1:-}" != --base ] || exit 0
 
 say "eyahOS, log in $WORK/logs/configure.log"
 [ ! -e "$T" ] || ns rm -rf "$T"

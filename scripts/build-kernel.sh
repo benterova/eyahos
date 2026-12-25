@@ -15,6 +15,7 @@ BOXDIR="$REPO/branding/boot/splash" box "${RUST_ENV[@]}" -e RUSTUP_TOOLCHAIN=1.9
   -e "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-Ctarget-cpu=cortex-a55 -Ctarget-feature=+crt-static -Crelocation-model=static" \
   -- cargo build -q --release --locked --bin eyahos-splash
 install -m755 "$WORK/target-splash/aarch64-unknown-linux-gnu/release/eyahos-splash" "$W/splash/eyahos-splash"
+mkdir -p "$OUT/native"; cp "$W/splash/eyahos-splash" "$W/splash/eyahos_panic.ko" "$OUT/native/"
 say "boot images"
 # A static arm64 busybox runs the first steps and the rescue shell.
 box -- bash -euc 'cd "$1/boot"; [ -x busybox ] || { mkdir -p a/lists/partial a/arch/partial; printf "Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n" > a/d.sources

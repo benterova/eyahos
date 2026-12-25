@@ -6,18 +6,26 @@ D="$OUT/debs"; N="$OUT/native"; mkdir -p "$D" "$N" "$WORK/native"
 DAY=20261220T000000Z
 if [ ! -e "$D/.sensors-$DAY" ]; then
   say "sensor packages, log in $WORK/logs/sensors.log"
-  docker run --rm --network host --cpus "$JOBS" -v "$REPO/system/sensors:/patches:ro" -v "$D:/out" debian:sid-slim bash -euc '
-    export DEBIAN_FRONTEND=noninteractive DEB_BUILD_OPTIONS="nocheck parallel=$3" DEB_BUILD_PROFILES="cross nocheck nodoc" U=http://snapshot.debian.org/archive/debian/$1
+  # Built as on an ARM computer, with the emulator: the cross compiler cannot be installed beside the libraries that these need.
+  export EYAHOS_QEMU="$WORK/bin/qemu-aarch64"; mkdir -p "$WORK/bin"; [ -x "$EYAHOS_QEMU" ] || box -- cp /usr/bin/qemu-aarch64 "$WORK/bin/"
+  ns() { unshare --user --map-root-user --map-auto "$@"; }; T="$WORK/sid"; [ ! -e "$T" ] || ns rm -rf "$T"
+  docker pull -q --platform linux/arm64 arm64v8/debian:sid-slim >/dev/null; id=$(docker create --platform linux/arm64 arm64v8/debian:sid-slim)
+  # shellcheck disable=SC2016
+  docker export "$id" | ns sh -c 'mkdir -p "$1"; tar -x --numeric-owner -C "$1"; mkdir "$1/patches" "$1/out"; cp "$2"/*.patch "$1/patches/"' _ "$T" "$REPO/system/sensors"; docker rm "$id" >/dev/null
+  # shellcheck disable=SC2016
+  "$REPO/image/ns.sh" "$T" bash -euc '
+    export DEBIAN_FRONTEND=noninteractive DEB_BUILD_OPTIONS="nocheck parallel=$2" DEB_BUILD_PROFILES="nocheck nodoc" U=http://snapshot.debian.org/archive/debian/$1
     rm -f /etc/apt/sources.list.d/*; printf "deb [check-valid-until=no] $U sid main\ndeb-src [check-valid-until=no] $U sid main\n" > /etc/apt/sources.list
-    A="apt-get -y -qq --allow-downgrades -o Acquire::Retries=5"; dpkg --add-architecture arm64; $A update; $A dist-upgrade >/dev/null
-    $A install --no-install-recommends crossbuild-essential-arm64 libc6:arm64 dpkg-dev devscripts >/dev/null
-    mkdir /b; cd /b; $A download libssc2:arm64 libssc-bin:arm64
-    build() { $A source $1; cd $1-*/; patch -p1 < /patches/$2; DEBEMAIL=eyahos@localhost DEBFULLNAME=eyahOS dch --local +eyahos "$3"
-      $A build-dep --no-install-recommends -a arm64 -P cross,nocheck,nodoc ./ >/dev/null; dpkg-buildpackage -b -us -uc -aarm64 -Pcross,nocheck,nodoc; cd /b; }
+    A="apt-get -y -qq --allow-downgrades -o Acquire::Retries=5"; $A update; $A dist-upgrade
+    $A install --no-install-recommends build-essential dpkg-dev devscripts
+    mkdir /b; cd /b; $A download libssc2 libssc-bin
+    build() { $A source "$1"; cd "$1"-*/; patch -p1 < "/patches/$2"; DEBEMAIL=eyahos@localhost DEBFULLNAME=eyahOS dch --local +eyahos "$3"
+      $A build-dep --no-install-recommends -P nocheck,nodoc ./; dpkg-buildpackage -b -us -uc -Pnocheck,nodoc; cd /b; }
     build hexagonrpc hexagonrpcd-version-file.patch "Offer sns_reg_version to the sensor chip."
     build iio-sensor-proxy iio-sensor-proxy-orientation.patch "Turn only after 67 degrees, and never while the device is flat or shaken."
-    rm -f ./*dbgsym* ./*-dev_* ./*-doc_* ./*tests*; cp ./*_arm64.deb /out/; chown "$2" /out/*' _ "$DAY" "$(id -u):$(id -g)" "$JOBS" > "$WORK/logs/sensors.log" 2>&1 \
+    rm -f ./*dbgsym* ./*-dev_* ./*-doc_* ./*tests*; cp ./*_arm64.deb /out/; chmod 644 /out/*' _ "$DAY" "$JOBS" > "$WORK/logs/sensors.log" 2>&1 \
     || { tail -30 "$WORK/logs/sensors.log"; die "the sensor packages did not build"; }
+  cp "$T"/out/*.deb "$D/"; ns rm -rf "$T"
   touch "$D/.sensors-$DAY"
 fi
 say "cover watcher and video driver"
