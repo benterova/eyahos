@@ -1,0 +1,10 @@
+systemd-sysv systemd-timesyncd systemd-oomd systemd-zram-generator udev dbus dbus-user-session libpam-systemd libnss-myhostname
+polkitd pkexec sudo locales tzdata kmod e2fsprogs less nano curl ca-certificates openssh-server unattended-upgrades python3 xz-utils
+firmware-atheros firmware-qcom-soc wireless-regdb iw wpasupplicant network-manager dnsmasq-base bluez rfkill
+qrtr-tools protection-domain-mapper tqftpserv rmtfs
+pipewire pipewire-bin wireplumber pipewire-pulse pipewire-alsa libspa-0.2-bluetooth alsa-utils alsa-ucm-conf rtkit
+easyeffects lsp-plugins-lv2 calf-plugins feedbackd
+kbd gnome-keyring grim slurp wtype wl-clipboard wlopm iproute2 iputils-ping nftables cracklib-runtime xdg-user-dirs xdg-desktop-portal-gtk xwayland dconf-cli libnotify-bin
+mesa-vulkan-drivers libgl1-mesa-dri adwaita-icon-theme fonts-dejavu-core fonts-open-sans fonts-noto-core fonts-noto-color-emoji fonts-jetbrains-mono
+flatpak upower udisks2 gvfs-backends gvfs-fuse exfatprogs ntfs-3g usbutils libinput-tools v4l-utils
+mpv ffmpeg gstreamer1.0-plugins-good gstreamer1.0-libav desktop-file-utils gtk-update-icon-cache

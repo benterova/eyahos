@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# The one command of this repository. Run it without words to see what it can do.
+set -euo pipefail
+S="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)/scripts"
+usage() { cat <<'U'
+eyahOS for the Samsung Galaxy Tab A9+ Wi-Fi (SM-X210)
+
+On the PC, nothing touches the tablet:
+  ./eyahos doctor             check this PC
+  ./eyahos setup              ask for name, passcode and so on, and write eyahos.conf
+  ./eyahos firmware <zip>     take the device firmware out of Samsung's stock firmware
+  ./eyahos download           get the finished packages and boot images from GitHub, if there is a release
+  ./eyahos build              or build them yourself (hours)
+  ./eyahos image              make the system for the tablet
+
+With the tablet on the cable:
+  ./eyahos flash              Download mode: write the boot images (asks first)
+  ./eyahos check              rescue shell: show what is connected, write nothing
+  ./eyahos backup             rescue shell: copy the partitions that exist only on your tablet
+  ./eyahos install            rescue shell: ERASE the user data and write the system (asks first)
+  ./eyahos shell <command>    rescue shell: run one command
+
+The guide is docs/INSTALL.md. Agents: read AGENTS.md first.
+U
+}
+cmd="${1:-help}"; [ $# -eq 0 ] || shift
+case "$cmd" in
+  doctor|setup|firmware|download|flash) exec "$S/$cmd.sh" "$@" ;;
+  image) exec "$S/build-image.sh" "$@" ;;
+  build) "$S/container.sh"; "$S/build-kernel.sh"; "$S/build-rust.sh" desktop own; "$S/build-native.sh"; "$S/package-desktop.sh"; echo; echo "Built. Next: ./eyahos image" ;;
+  check) exec python3 "$S/tablet.py" check ;;
+  shell) exec python3 "$S/tablet.py" run "$@" ;;
+  backup) . "$S/common.sh"; python3 "$S/tablet.py" wait 120; exec python3 "$S/tablet.py" backup "${1:-$REPO/backup/$(date +%Y%m%d-%H%M%S)}" ;;
+  install) . "$S/common.sh"; I="$OUT/eyahos-rootfs.ext4"
+    (cd "$OUT" && sha256sum -c --quiet eyahos-rootfs.ext4.sha256) || die "the system image is missing or damaged: run ./eyahos image"
+    python3 "$S/tablet.py" wait 120; python3 "$S/tablet.py" check
+    ok=; for b in "$REPO"/backup/*/SHA256SUMS; do if [ -s "$b" ] && (cd "$(dirname "$b")" && sha256sum -c --quiet SHA256SUMS); then ok=$b; fi; done
+    [ -n "$ok" ] || die "there is no complete backup in $REPO/backup. Run ./eyahos backup first"
+    confirm ERASE "This erases everything on the tablet's user data partition: apps, photos, files, the old system. It cannot be undone."
+    python3 "$S/tablet.py" install "$I"
+    echo; echo "Done. Hold Power and Volume Down for about 10 seconds to restart. The first start takes a minute or two." ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

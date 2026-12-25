@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Build Rust programs for the tablet. Usage: build-rust.sh <name or group>...   Groups: desktop, own, apps
+# A program that is already built from the same commit is skipped. Results stay in work/target.
+. "$(dirname "$0")/common.sh"
+build() {
+  local name=$1 dir=$2 rust=$3 args=$4 stamp=$5 mark="$WORK/built/$1" t=$SECONDS
+  [ "$args" != - ] || args=
+  if [ "$(cat "$mark" 2>/dev/null)" = "$stamp" ]; then echo "$name: already built"; return; fi
+  mkdir -p "$WORK/built" "$WORK/target" "$WORK/cargo"; echo "$name: building, log in $WORK/logs/$name.log"
+  # shellcheck disable=SC2086
+  BOXDIR="$dir" box "${RUST_ENV[@]}" -e RUSTUP_TOOLCHAIN="$rust" -e CARGO_TARGET_DIR="$WORK/target" -- cargo build --release --locked $args \
+    > "$WORK/logs/$name.log" 2>&1 || { grep -E '^error' -A8 "$WORK/logs/$name.log" | head -40; tail -5 "$WORK/logs/$name.log"; die "$name did not build"; }
+  echo "$stamp" > "$mark"; echo "$name: done in $((SECONDS - t)) s"
+}
+own() { build "$1" "$REPO/$2" 1.95 "${3:--}" "$(cd "$REPO/$2" && find . -name target -prune -o -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-40)"; }
+[ $# -gt 0 ] || die "usage: build-rust.sh <name or group>..."
+for want; do
+  case $want in
+    own) for p in tablet-home tablet-shade tablet-call tablet-tailscale audiobooks foregroundd warmstart; do "$0" $p; done; continue ;;
+    tablet-*|audiobooks) own "$want" "apps/$want"; continue ;;
+    foregroundd) own foregroundd services/foregroundd "--bin foregroundd"; continue ;;
+    warmstart) own warmstart services/warmstart; continue ;;
+  esac
+  "$REPO/scripts/fetch.sh" "$want"
+  while IFS=$'\t' read -r name _ rev group rust args _; do
+    [ "$rust" != - ] || continue
+    [ "$want" = "$name" ] || [ "$want" = "$group" ] || continue
+    build "$name" "$WORK/src/$name" "$rust" "$args" "$rev" </dev/null
+  done < <(rows)
+done

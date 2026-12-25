@@ -1,0 +1,14 @@
+# Copy this file to eyahos.conf and change what you like. eyahos.conf stays on your PC: git ignores it.
+
+# The account on the tablet
+TABLET_USER=tablet
+# Passcode of the lock screen and for root rights. Digits only: the lock screen shows a number pad. 6 digits or more.
+TABLET_PIN=
+# Name in the network
+TABLET_NAME=eyahos
+# Your public SSH key, for example ~/.ssh/id_ed25519.pub. Without one, SSH stays off.
+SSH_KEY=
+TIMEZONE=Etc/UTC
+LOCALE=en_US.UTF-8
+# Optional: brave (browser with hardware video), tailscale. Without brave you get Firefox.
+EXTRAS="brave"
