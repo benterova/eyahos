@@ -17,12 +17,13 @@ From the [COSMIC desktop](https://github.com/pop-os/cosmic-epoch) by System76. T
 | [cosmic-session](https://github.com/benterova/cosmic-session/tree/eyahos), [cosmic-idle](https://github.com/benterova/cosmic-idle/tree/eyahos), [cosmic-osd](https://github.com/benterova/cosmic-osd/tree/eyahos) | Session, sleep, volume and power display |
 | [xdg-desktop-portal-cosmic](https://github.com/benterova/xdg-desktop-portal-cosmic/tree/eyahos), [cosmic-screenshot](https://github.com/benterova/cosmic-screenshot/tree/eyahos) | File chooser, screenshots, screen sharing |
 | [cosmic-files](https://github.com/benterova/cosmic-files/tree/eyahos), [-term](https://github.com/benterova/cosmic-term/tree/eyahos), [-edit](https://github.com/benterova/cosmic-edit/tree/eyahos), [-store](https://github.com/benterova/cosmic-store/tree/eyahos), [-player](https://github.com/benterova/cosmic-player/tree/eyahos), [-viewer](https://github.com/benterova/cosmic-viewer/tree/eyahos), [-monitor](https://github.com/benterova/cosmic-monitor/tree/eyahos) | The programs, for fingers |
+| [cosmic-notifications](https://github.com/benterova/cosmic-notifications/tree/eyahos), [cosmic-bg](https://github.com/benterova/cosmic-bg/tree/eyahos) | Shorter notifications that do not hang; wallpaper that needs less work when the screen turns |
 
-The launcher, notifications, background, display settings (`cosmic-randr`), `pop-launcher` and the icons come from System76 without changes.
+The launcher, display settings (`cosmic-randr`), `pop-launcher` and the icons come from System76 without changes.
 
 ## Libraries
 
-[libcosmic](https://github.com/benterova/libcosmic/tree/eyahos) and [iced](https://github.com/benterova/iced/tree/eyahos) (touch scrolling, menus, dragging with a finger), [smithay](https://github.com/benterova/smithay/tree/eyahos), [smithay-clipboard](https://github.com/benterova/smithay-clipboard/tree/eyahos), [egui](https://github.com/benterova/egui/tree/eyahos), [winit](https://github.com/benterova/winit/tree/eyahos), [cpal](https://github.com/benterova/cpal/tree/eyahos), [iced_video_player](https://github.com/benterova/iced_video_player/tree/eyahos).
+[libcosmic](https://github.com/benterova/libcosmic/tree/eyahos) and [iced](https://github.com/benterova/iced/tree/eyahos) (touch scrolling, menus, dragging with a finger), [smithay](https://github.com/benterova/smithay/tree/eyahos), [smithay-clipboard](https://github.com/benterova/smithay-clipboard/tree/eyahos), [egui](https://github.com/benterova/egui/tree/eyahos), [winit](https://github.com/benterova/winit/tree/eyahos), [cpal](https://github.com/benterova/cpal/tree/eyahos), [iced_video_player](https://github.com/benterova/iced_video_player/tree/eyahos), [blocking](https://github.com/benterova/blocking/tree/eyahos) (idle helper threads end again, a fix by [Nacl-HCl](https://github.com/Nacl-HCl)).
 
 ## Kernel
 

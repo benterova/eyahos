@@ -1,6 +1,6 @@
 # What is tested, and what is not
 
-As of 24 December 2026, version 0.1.0. "The first tablet" is one SM-X210 with bootloader revision 2, One UI firmware `X210XXU2CXE6` and a Chipone ICNL9951R screen made by Xinxian.
+As of 25 December 2026, version 0.2.0. "The first tablet" is one SM-X210 with bootloader revision 2, One UI firmware `X210XXU2CXE6` and a Chipone ICNL9951R screen made by Xinxian.
 
 ## The way it gets onto a tablet
 
@@ -16,9 +16,26 @@ As of 24 December 2026, version 0.1.0. "The first tablet" is one SM-X210 with bo
 
 If you are the first to try one of these, please open an issue and say how it went.
 
-## Changes not yet tried on a tablet
+## New in 0.2.0, and how far it is tested
 
-The larger panel buttons, the warm start recording, the smaller Noto set, opening the launcher and overview through D-Bus, stopping them when desktop mode ends, automatic sleep that waits for the sound to end and starts again when the tablet wakes by itself, Files built apart from its desktop applet, packed relocations, one codegen unit and fat LTO, System Monitor without the NVIDIA library, and the package without the greeter daemon and some launcher plugins. No package or image has been built with them.
+The 0.2.0 desktop has been installed on the first tablet since 25 December 2026, from a local build of the same sources, and it starts. **Most of the changes below have not been tried by hand.** No package that GitHub built has been installed on a tablet yet.
+
+| | |
+|---|---|
+| Services, compositor, lock screen, panel, home, pull-down, notifications | Start without a crash. The lock screen draws and its keypad takes a digit |
+| Packed relocations, one codegen unit, fat LTO for the compositor | Run. No gain in speed, memory or battery was measured |
+| Package without the greeter daemon and five launcher plugins | Desktop and lock screen start without them. Launcher search not tried |
+| Settings | Opens on Displays. The switches for tablet mode and rotation were not tried |
+| Sleep | Two ordinary sleeps with wake worked, started by hand while charging. Automatic sleep that waits for the sound to end, sleeping again after an unwanted wake, and deep sleep with this desktop: not tested |
+| Menus and file dialogs for fingers, both orientations | Tested in a simulated tablet on a PC only |
+| Larger panel buttons, launcher and overview through D-Bus, Files built apart from its applet, System Monitor without the NVIDIA library | Installed, not checked |
+| Warm start recording, smaller Noto set | Not installed on a tablet |
+
+Known faults and surprises:
+
+- The lock screen pauses every player that gives no album name. That includes YouTube with the screen off.
+- YouTFast: tapping a search suggestion probably does nothing. A newer version that fixes it is not published yet.
+- Back does not close the Color schemes panel in the terminal, and Escape does not close the replace question in the save dialog.
 
 ## Hardware
 
