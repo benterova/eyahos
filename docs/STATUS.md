@@ -18,7 +18,7 @@ If you are the first to try one of these, please open an issue and say how it we
 
 ## Changes not yet tried on a tablet
 
-The larger panel buttons, the warm start recording, the smaller Noto set, opening the launcher and overview through D-Bus, packed relocations, one codegen unit and fat LTO, System Monitor without the NVIDIA library, and the package without the greeter daemon and some launcher plugins. No package or image has been built with them.
+The larger panel buttons, the warm start recording, the smaller Noto set, opening the launcher and overview through D-Bus, stopping them when desktop mode ends, automatic sleep that waits for the sound to end, packed relocations, one codegen unit and fat LTO, System Monitor without the NVIDIA library, and the package without the greeter daemon and some launcher plugins. No package or image has been built with them.
 
 ## Hardware
 
