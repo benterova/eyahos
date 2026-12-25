@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Tailscale
+GenericName=Private network
+Comment=Connect to your Tailscale network and its devices
+Exec=cosmic-ext-tablet-tailscale
+Icon=io.github.cosmic_ext.TabletTailscale
+Terminal=false
+StartupNotify=true
+DBusActivatable=false
+Categories=Network;COSMIC;
+Keywords=vpn;network;exit node;taildrop;wireguard;
