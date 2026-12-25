@@ -2,30 +2,30 @@
 # A semicolon in the cargo arguments starts another cargo command. cosmic-files needs that: built together with its
 # applet, it gets the applet's feature desktop-applet and shows a second tab, "Desktop".
 # name	repository	commit	group	Rust	cargo arguments	upstream project
-cosmic-comp	https://github.com/benterova/cosmic-comp	fc30f1734af923b2f6963786f89758c8f8d53d1e	desktop	1.95	-	https://github.com/pop-os/cosmic-comp
+cosmic-comp	https://github.com/benterova/cosmic-comp	d13806971a8989085fc95af511d0dbec6b242018	desktop	1.95	-	https://github.com/pop-os/cosmic-comp
 cosmic-session	https://github.com/benterova/cosmic-session	9be22c0846e09f850dd354037f44979da1e221f8	desktop	1.95	-	https://github.com/pop-os/cosmic-session
-cosmic-settings-daemon	https://github.com/benterova/cosmic-settings-daemon	08a1b294642a49c161a1b5c0d46372c6ef9eef14	desktop	1.95	-	https://github.com/pop-os/cosmic-settings-daemon
-cosmic-panel	https://github.com/benterova/cosmic-panel	7898de864975b75829389ebba97f4f04fe684247	desktop	1.95	-	https://github.com/pop-os/cosmic-panel
-cosmic-applets	https://github.com/benterova/cosmic-applets	53677906eec67c3e596d0faa40930bcb0dc883d7	desktop	1.95	-	https://github.com/pop-os/cosmic-applets
-cosmic-applibrary	https://github.com/benterova/cosmic-applibrary	f9361c4d9112164d0a8c63c7ab63d1ab5e8d1f3c	desktop	1.95	-	https://github.com/pop-os/cosmic-app-library
-cosmic-osk	https://github.com/benterova/cosmic-osk	6c77c9507e896ffbba295ad0915d6b3ea0db4cfc	desktop	1.95	-	https://github.com/pop-os/cosmic-osk
-cosmic-osd	https://github.com/benterova/cosmic-osd	6ac6e7fbba4280218654c353ecbc45197c751cee	desktop	1.95	-	https://github.com/pop-os/cosmic-osd
-cosmic-workspaces-epoch	https://github.com/benterova/cosmic-workspaces-epoch	d6dbc145e2bf97e2ab2814cc9c9bc4be34788dbf	desktop	1.95	-	https://github.com/pop-os/cosmic-workspaces-epoch
-cosmic-greeter	https://github.com/benterova/cosmic-greeter	886497978ee8485a421e850616015a6b965398ae	desktop	1.95	--all	https://github.com/pop-os/cosmic-greeter
-cosmic-idle	https://github.com/benterova/cosmic-idle	0022af3ae7bb62b62c3062df99fc95492cc8cc91	desktop	1.95	-	https://github.com/pop-os/cosmic-idle
-xdg-desktop-portal-cosmic	https://github.com/benterova/xdg-desktop-portal-cosmic	6429c0b287d7aa3b2923935d5ffcfff8ff7016d3	desktop	1.95	-	https://github.com/pop-os/xdg-desktop-portal-cosmic
-cosmic-screenshot	https://github.com/benterova/cosmic-screenshot	957ada05727470bb60f0c482f4056805b58b7231	desktop	1.95	-	https://github.com/pop-os/cosmic-screenshot
-cosmic-settings	https://github.com/benterova/cosmic-settings	c70b5bad04a5fda430a9af9fdf386b9befe28a59	desktop	1.95	-	https://github.com/pop-os/cosmic-settings
-cosmic-files	https://github.com/benterova/cosmic-files	00714f9527f74210ebf900d6ea05bbb081dc0bf2	desktop	1.95	--package cosmic-files; --package cosmic-files-applet; --package cosmic-files-thumbnailer	https://github.com/pop-os/cosmic-files
-cosmic-term	https://github.com/benterova/cosmic-term	1f40757b9ecae54229855b32784fa87466e714dc	desktop	1.95	-	https://github.com/pop-os/cosmic-term
-cosmic-edit	https://github.com/benterova/cosmic-edit	9bd4b2a3bef4efc751db4967cff0c02d0513679b	desktop	1.95	-	https://github.com/pop-os/cosmic-edit
-cosmic-store	https://github.com/benterova/cosmic-store	35c4de12001c0efb756d84a8b85ccb96fb80edea	desktop	1.95	-	https://github.com/pop-os/cosmic-store
-cosmic-player	https://github.com/benterova/cosmic-player	89da9294789c5d014b4539b55bb7e2e1b22446fe	desktop	1.95	-	https://github.com/pop-os/cosmic-player
-cosmic-viewer	https://github.com/benterova/cosmic-viewer	a3d8182a35b01c80ebb1369d1eed4036fe67aa9b	desktop	1.95	-	https://github.com/pop-os/cosmic-viewer
-cosmic-monitor	https://github.com/benterova/cosmic-monitor	b923c6671dc72491c8a57c25571308a1550a8f8a	desktop	1.95	--no-default-features --features dbus-config,wayland,wgpu	https://github.com/pop-os/cosmic-monitor
+cosmic-settings-daemon	https://github.com/benterova/cosmic-settings-daemon	ec56fa308214a8a3eff2d8b5bd3debfe9371e4a6	desktop	1.95	-	https://github.com/pop-os/cosmic-settings-daemon
+cosmic-panel	https://github.com/benterova/cosmic-panel	acc239f2ce7b881926a9ab8d3d469ceb1c865be8	desktop	1.95	-	https://github.com/pop-os/cosmic-panel
+cosmic-applets	https://github.com/benterova/cosmic-applets	ee1bf6d418ecf40f63c4f49c121e92c5baf60342	desktop	1.95	-	https://github.com/pop-os/cosmic-applets
+cosmic-applibrary	https://github.com/benterova/cosmic-applibrary	19dde66b884cd4ae7c6544ad2201fd5b15e8ee12	desktop	1.95	-	https://github.com/pop-os/cosmic-app-library
+cosmic-osk	https://github.com/benterova/cosmic-osk	9915e4b301d59009036d45544bf2598d3ae80609	desktop	1.95	-	https://github.com/pop-os/cosmic-osk
+cosmic-osd	https://github.com/benterova/cosmic-osd	78cc43da796d6bfdc3966824725a41392706dd89	desktop	1.95	-	https://github.com/pop-os/cosmic-osd
+cosmic-workspaces-epoch	https://github.com/benterova/cosmic-workspaces-epoch	39f158aa70d3ac6bb37605cafdb7e8af3ca1f9b9	desktop	1.95	-	https://github.com/pop-os/cosmic-workspaces-epoch
+cosmic-greeter	https://github.com/benterova/cosmic-greeter	94dfffcfdbe8b5c7188410f691f8a18fae3f84a6	desktop	1.95	--all	https://github.com/pop-os/cosmic-greeter
+cosmic-idle	https://github.com/benterova/cosmic-idle	ca2c3e273ce8acc2256313bc98213e6d88091738	desktop	1.95	-	https://github.com/pop-os/cosmic-idle
+xdg-desktop-portal-cosmic	https://github.com/benterova/xdg-desktop-portal-cosmic	0c96b76c773d3dbbec97254f214d85fbea36eae9	desktop	1.95	-	https://github.com/pop-os/xdg-desktop-portal-cosmic
+cosmic-screenshot	https://github.com/benterova/cosmic-screenshot	efc9266c764ad259fbb212ca1ef659c544ab2526	desktop	1.95	-	https://github.com/pop-os/cosmic-screenshot
+cosmic-settings	https://github.com/benterova/cosmic-settings	867d6daa542b55ad94b04ddd5f79de6fa8c94e92	desktop	1.95	-	https://github.com/pop-os/cosmic-settings
+cosmic-files	https://github.com/benterova/cosmic-files	79052111ab743d8540434f95250f9638aa7cf405	desktop	1.95	--package cosmic-files; --package cosmic-files-applet; --package cosmic-files-thumbnailer	https://github.com/pop-os/cosmic-files
+cosmic-term	https://github.com/benterova/cosmic-term	8776065badbbe0fbb8089cd06b4168f12b0792b3	desktop	1.95	-	https://github.com/pop-os/cosmic-term
+cosmic-edit	https://github.com/benterova/cosmic-edit	94e8e8f2959eab9d2e3cf2a0202bdcd34165e645	desktop	1.95	-	https://github.com/pop-os/cosmic-edit
+cosmic-store	https://github.com/benterova/cosmic-store	50c4dc2b74b717a1440af31308d0e450477e808b	desktop	1.95	-	https://github.com/pop-os/cosmic-store
+cosmic-player	https://github.com/benterova/cosmic-player	6c5754962cbfc55ab77de97b9440feb76113e07e	desktop	1.95	-	https://github.com/pop-os/cosmic-player
+cosmic-viewer	https://github.com/benterova/cosmic-viewer	724b5cc44152c2912d8d7162ae677328eb9c062e	desktop	1.95	-	https://github.com/pop-os/cosmic-viewer
+cosmic-monitor	https://github.com/benterova/cosmic-monitor	66f7a9a1b9992bd1717721242af5b7111a78c69e	desktop	1.95	--no-default-features --features dbus-config,wayland,wgpu	https://github.com/pop-os/cosmic-monitor
 cosmic-launcher	https://github.com/pop-os/cosmic-launcher	dc4be6132f74bab898e855372243576a270ac80d	desktop	1.95	-	https://github.com/pop-os/cosmic-launcher
-cosmic-notifications	https://github.com/pop-os/cosmic-notifications	ec04a74d4f68be668d4b4b1e8f6a78ea413e167c	desktop	1.95	-	https://github.com/pop-os/cosmic-notifications
-cosmic-bg	https://github.com/pop-os/cosmic-bg	54c39c4f387b1bdc3aecd75071342026b7d8aef3	desktop	1.95	-	https://github.com/pop-os/cosmic-bg
+cosmic-notifications	https://github.com/benterova/cosmic-notifications	afc0cbed3acb5c33d7597b7975106459dd4cb9ad	desktop	1.95	-	https://github.com/pop-os/cosmic-notifications
+cosmic-bg	https://github.com/benterova/cosmic-bg	d6013170f6392b5a31d4816f9d4187b04bae238a	desktop	1.95	-	https://github.com/pop-os/cosmic-bg
 cosmic-randr	https://github.com/pop-os/cosmic-randr	51d8089a5d3c32470a54621ede580e499cd1e93e	desktop	1.95	-	https://github.com/pop-os/cosmic-randr
 pop-launcher	https://github.com/pop-os/launcher	4111617b7345134abe67332a7baa5ef12538f412	desktop	1.95	-p pop-launcher-bin	https://github.com/pop-os/launcher
 cosmic-icons	https://github.com/pop-os/cosmic-icons	f1a282a0822aed1f0083dd2ab2e6c65bd5b401eb	data	-	-	https://github.com/pop-os/cosmic-icons
