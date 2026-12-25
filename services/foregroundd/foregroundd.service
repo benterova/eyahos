@@ -1,0 +1,25 @@
+[Unit]
+Description=Speed and priority for what is on the screen
+After=systemd-user-sessions.service
+
+[Service]
+ExecStart=/usr/local/libexec/foregroundd
+# Puts every value back, also after a crash.
+ExecStopPost=/usr/local/libexec/foregroundd --reset
+Restart=on-failure
+RestartSec=5
+Nice=-5
+MemoryMax=48M
+StateDirectory=foregroundd
+RuntimeDirectory=foregroundd
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=graphical.target

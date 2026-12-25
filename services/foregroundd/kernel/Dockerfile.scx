@@ -1,0 +1,3 @@
+FROM cosmic-tab-cross
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends libelf-dev:arm64 libseccomp-dev:arm64 libelf-dev
