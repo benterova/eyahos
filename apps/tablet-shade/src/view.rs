@@ -448,13 +448,17 @@ impl Shade {
             .class(bare())
             .padding(0)
             .width(Length::Fill)
-            .height(32)
+            .height(44)
             .on_press(Message::Close);
-
-        let sheet = column::with_capacity(3)
-            .push(gesture(self.header()).on_swipe_up(Message::Close))
+        // Closer to the handle than to the header, so that the handle gets a full touch target.
+        let body = column::with_capacity(2)
             .push(container(body).max_height(height - 150.0))
             .push(gesture(mark).on_swipe_up(Message::Close))
+            .spacing(GAP);
+
+        let sheet = column::with_capacity(2)
+            .push(gesture(self.header()).on_swipe_up(Message::Close))
+            .push(body)
             .spacing(PADDING);
         let sheet = container(sheet)
             .padding([16.0, PADDING, 0.0, PADDING])
