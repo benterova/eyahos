@@ -20,7 +20,7 @@ say "boot images"
 # A static arm64 busybox runs the first steps and the rescue shell.
 box -- bash -euc 'cd "$1/boot"; [ -x busybox ] || { mkdir -p a/lists/partial a/arch/partial; printf "Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n" > a/d.sources
  O=(-o Dir::State::Lists="$PWD/a/lists" -o Dir::Cache="$PWD/a" -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$PWD/a/parts" -o APT::Architecture=arm64 -o Debug::NoLocking=1); mkdir -p a/parts; mv a/d.sources a/parts/
- apt-get "${O[@]}" -qq update; apt-get "${O[@]}" -qq download busybox-static:arm64; dpkg-deb -x busybox-static_*_arm64.deb bb; install -m755 "$(find bb -type f -name busybox)" busybox; }' _ "$WORK"
+ apt-get "${O[@]}" -qq update; apt-get "${O[@]}" -qq download busybox-static:arm64; dpkg-deb -x busybox-static_*_arm64.deb bb; install -m755 bb/usr/bin/busybox busybox; }' _ "$WORK"
 rm -rf "$W/port"; mkdir "$W/port"; cp -r "$P/boot" "$P/scripts" "$P/dts" "$W/port/"
 A=(--kernel-out "$K" --header-version 3 --busybox "$W/busybox" --extra-cmdline swiotlb=2048)
 [ -f "$W/avb.pem" ] || box -- openssl genrsa -out "$W/avb.pem" 4096 2>/dev/null
