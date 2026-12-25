@@ -30,6 +30,7 @@ The 0.2.0 desktop has been installed on the first tablet since 25 December 2026,
 | Menus and file dialogs for fingers, both orientations | Tested in a simulated tablet on a PC only |
 | Larger panel buttons, launcher and overview through D-Bus, Files built apart from its applet, System Monitor without the NVIDIA library | Installed, not checked |
 | Warm start recording, smaller Noto set | Not installed on a tablet |
+| Upgrade from 0.1.0 with the published packages and `apt install` | Works in the emulated ARM computer. Not tried on a tablet |
 
 Known faults and surprises:
 
