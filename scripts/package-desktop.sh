@@ -3,11 +3,18 @@
 . "$(dirname "$0")/common.sh"
 V="$(cat "$REPO/VERSION")"; P="$WORK/pkg"; F="$REPO/packaging/desktop"
 "$REPO/scripts/fetch.sh" data >/dev/null
-rm -rf "$P"; mkdir -p "$P" "$OUT/debs"
+rm -rf "$P"; mkdir -p "$P" "$OUT/debs" "$WORK/bin"
+# Some install recipes need a newer "just" than Debian 13 has
+J=just-1.60.0-x86_64-unknown-linux-musl.tar.gz; JSUM=c8f0c3c43a4ad4061857a491dce23427f2828f24cff2ebb6dd8d8024ba79a131
+if [ "$("$WORK/bin/just" --version 2>/dev/null)" != "just 1.60.0" ]; then
+  curl -fsSL --retry 4 -o "$WORK/$J" "https://github.com/casey/just/releases/download/1.60.0/$J"
+  echo "$JSUM  $WORK/$J" | sha256sum -c --quiet || die "the download of just is damaged"
+  tar -xzf "$WORK/$J" -C "$WORK/bin" just; rm "$WORK/$J"
+fi
 say "collecting"
-box -e S="$P" -e SRC="$WORK/src" -e REPO="$REPO" -e L="$WORK/logs" -e CARGO_TARGET_DIR="$WORK/target/aarch64-unknown-linux-gnu" -- bash -euc '
+box -e S="$P" -e SRC="$WORK/src" -e REPO="$REPO" -e L="$WORK/logs" -e CARGO_TARGET_DIR="$WORK/target/aarch64-unknown-linux-gnu" -e JUST="$WORK/bin/just" -- bash -euc '
 bad=0
-inst() { local d=$1; shift; cd "$d"; n=$(basename "$d"); just rootdir="$S" prefix=/usr "$@" > "$L/install-$n.log" 2>&1 || { echo "FAILED $n"; tail -4 "$L/install-$n.log"; bad=1; }; }
+inst() { local d=$1; shift; cd "$d"; n=$(basename "$d"); "$JUST" rootdir="$S" prefix=/usr "$@" > "$L/install-$n.log" 2>&1 || { echo "FAILED $n"; tail -4 "$L/install-$n.log"; bad=1; }; }
 for c in cosmic-comp cosmic-session cosmic-settings-daemon cosmic-panel cosmic-applets cosmic-applibrary cosmic-osk cosmic-osd cosmic-workspaces-epoch cosmic-idle \
   xdg-desktop-portal-cosmic cosmic-screenshot cosmic-settings cosmic-files cosmic-term cosmic-edit cosmic-store cosmic-player cosmic-viewer cosmic-monitor \
   cosmic-launcher cosmic-notifications cosmic-bg cosmic-randr cosmic-icons; do inst "$SRC/$c" install; done
