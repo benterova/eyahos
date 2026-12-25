@@ -16,6 +16,8 @@ c com.system76.CosmicTk show_maximize false
 c com.system76.CosmicPanel entries '["Panel"]'
 c com.system76.CosmicPanel.Panel plugins_wings 'Some((["com.system76.CosmicAppletTime"], ["io.github.cosmic_ext.TabletCall", "io.github.cosmic_ext.TabletShade", "com.system76.CosmicAppletStatusArea", "com.system76.CosmicAppletNetwork", "com.system76.CosmicAppletBattery"]))'
 c com.system76.CosmicPanel.Panel plugins_center 'Some([])'
+# 48x40 buttons for a finger. The default is 40x32. Larger sizes also enlarge the text of the clock.
+c com.system76.CosmicPanel.Panel size 'S'
 c com.system76.CosmicIdle screen_off_time 'Some(300000)'
 c com.system76.CosmicIdle suspend_on_battery_time 'Some(600000)'
 c com.system76.CosmicIdle suspend_on_ac_time None
