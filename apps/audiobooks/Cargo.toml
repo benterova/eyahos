@@ -55,3 +55,7 @@ unsafe_code = "forbid"
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+# Upstream blocking 1.7.0 can leave its threads stuck; this is it with the fix.
+[patch.crates-io]
+blocking = { git = "https://github.com/benterova/blocking", rev = "879a04b9709a5347dd528cf2d51caab6dcbfd24a" }
