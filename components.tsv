@@ -15,7 +15,7 @@ cosmic-greeter	https://github.com/benterova/cosmic-greeter	94dfffcfdbe8b5c718841
 cosmic-idle	https://github.com/benterova/cosmic-idle	ca2c3e273ce8acc2256313bc98213e6d88091738	desktop	1.95	-	https://github.com/pop-os/cosmic-idle
 xdg-desktop-portal-cosmic	https://github.com/benterova/xdg-desktop-portal-cosmic	0c96b76c773d3dbbec97254f214d85fbea36eae9	desktop	1.95	-	https://github.com/pop-os/xdg-desktop-portal-cosmic
 cosmic-screenshot	https://github.com/benterova/cosmic-screenshot	efc9266c764ad259fbb212ca1ef659c544ab2526	desktop	1.95	-	https://github.com/pop-os/cosmic-screenshot
-cosmic-settings	https://github.com/benterova/cosmic-settings	867d6daa542b55ad94b04ddd5f79de6fa8c94e92	desktop	1.95	-	https://github.com/pop-os/cosmic-settings
+cosmic-settings	https://github.com/benterova/cosmic-settings	bc9454919fe04a42310710572be7b625d5a6f5b9	desktop	1.95	-	https://github.com/pop-os/cosmic-settings
 cosmic-files	https://github.com/benterova/cosmic-files	79052111ab743d8540434f95250f9638aa7cf405	desktop	1.95	--package cosmic-files; --package cosmic-files-applet; --package cosmic-files-thumbnailer	https://github.com/pop-os/cosmic-files
 cosmic-term	https://github.com/benterova/cosmic-term	8776065badbbe0fbb8089cd06b4168f12b0792b3	desktop	1.95	-	https://github.com/pop-os/cosmic-term
 cosmic-edit	https://github.com/benterova/cosmic-edit	94e8e8f2959eab9d2e3cf2a0202bdcd34165e645	desktop	1.95	-	https://github.com/pop-os/cosmic-edit
