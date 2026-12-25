@@ -2,7 +2,7 @@
 # Download components at their pinned commits into work/src. Usage: fetch.sh <name or group>...
 . "$(dirname "$0")/common.sh"
 mkdir -p "$WORK/src"
-TOOLKIT=4f4bd5f965d6260b148e8e9453f60c76b00334ce   # benterova/libcosmic, branch eyahos
+TOOLKIT=56b08b573cd43e3b8583f9b5ad1a451347aa621d   # benterova/libcosmic, branch eyahos
 BLOCKING=879a04b9709a5347dd528cf2d51caab6dcbfd24a  # benterova/blocking, branch eyahos: upstream 1.7.0 can leave its threads stuck
 get() {
   local name=$1 url=$2 rev=$3 d="$WORK/src/$1" stamp=$3
