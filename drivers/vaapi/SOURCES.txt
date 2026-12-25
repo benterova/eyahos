@@ -1,0 +1,12 @@
+src/ is derived from qcom-va-driver (MIT, see LICENSE), port to Venus:
+  https://github.com/scx110a/qcom-va-driver-venus
+  commit e4690a09e652d89dd3a7cf6e8aca433639768489
+Taken nearly unchanged: h264.cpp, hevc.cpp, vp9.cpp (10 bit removed).
+Rewritten: backend.cpp, decoder.cpp, memory.cpp, msm.c, internal.hpp (zero copy, decoder found by name, limits).
+Left out: encoder, VPP, CDSP, Vulkan, GPU copy, AV1, VP8.
+
+Compared, not used: phxinyang/qualcomm-iris-vaapi a8ae8daf, radxa-pkg/qcom-va-driver f71edf3e, WillXLuke/libva-v4l2 e045e0c8,
+r58Playz/libva-v4l2 f35a6ef4 (no licence; no code taken), Sky1-Linux/libva-v4l2-stateful 6447ebbd,
+super617/venus-vaapi-driver 47744788.
+
+brave-browser, no-av1/, install.sh, uninstall.sh, build.sh: our own.

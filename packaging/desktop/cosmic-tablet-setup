@@ -1,0 +1,23 @@
+#!/bin/sh
+# Runs in the background when the session starts: sets up the display once, then locks the screen.
+# The lock screen starts locked if its marker is there. A lock signal alone was lost when it came before the lock screen listened,
+# and the tablet then started unlocked.
+[ -n "$XDG_RUNTIME_DIR" ] && [ -n "$XDG_SESSION_ID" ] && : > "$XDG_RUNTIME_DIR/cosmic-greeter-$XDG_SESSION_ID.lock"
+# No frosted glass, see finish.sh. The system-wide default is not picked up, so it goes into the profile, once.
+for m in Dark Light; do
+  T="${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicTheme.$m/v1"; mkdir -p "$T"
+  for k in windows panel system_interface applets; do [ -s "$T/frosted_$k" ] || printf false > "$T/frosted_$k"; done
+done
+for i in $(seq 100); do
+  for s in $(ls -t "$XDG_RUNTIME_DIR" | grep -xE 'wayland-[0-9]+'); do WAYLAND_DISPLAY=$s cosmic-randr list >/dev/null 2>&1 && break 2; done; s=; sleep 0.2
+done
+[ -n "$s" ] || exit 1
+export WAYLAND_DISPLAY="$s"
+M="${XDG_STATE_HOME:-$HOME/.local/state}/cosmic-tablet-display-set"
+if [ ! -e "$M" ]; then
+  O=$(cosmic-randr list --kdl 2>/dev/null | grep -m1 -oE 'DSI-[0-9]+' || echo DSI-1)
+  cosmic-randr mode "$O" 1200 1920 --refresh 89.986 --scale 1.5 --transform rotate270 && mkdir -p "$(dirname "$M")" && touch "$M"
+fi
+S="${XDG_STATE_HOME:-$HOME/.local/state}/cosmic/com.system76.CosmicOSK/v1"
+if [ ! -e "$S/tablet_layout" ]; then mkdir -p "$S"; printf true > "$S/tablet_layout"; printf true > "$S/ime_activation"; fi
+sleep 1; loginctl lock-session

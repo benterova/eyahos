@@ -1,0 +1,14 @@
+#!/bin/sh
+# Picks the touch firmware for this tablet's screen. Samsung used screens of several makers in the same model, and the touch driver
+# asks for one fixed file name. The bootloader names the screen on the kernel command line, for example icnl9951r_xinxian.
+# To choose by hand: echo boe > /etc/eyahos-panel   (boe, dijin, hjr, txd or xinxian), then restart.
+F=/usr/lib/firmware; m=$(cat /etc/eyahos-panel 2>/dev/null)
+if [ -z "$m" ]; then
+  case "$(tr -d '\0' < /proc/cmdline)" in
+    *icnl9951r*xinxian*|*xinxian*icnl9951r*) m=xinxian ;; *icnl9951r*boe*|*boe*icnl9951r*) m=boe ;; *icnl9951r*hjr*|*hjr*icnl9951r*) m=hjr ;;
+    *icnl9951r*txd*|*txd*icnl9951r*) m=txd ;; *icnl9951r*dijin*|*dijin*icnl9951r*|*icnl9951r*djn*|*djn*icnl9951r*) m=dijin ;;
+  esac
+fi
+if [ -z "$m" ] || [ ! -s "$F/chipone/chipone_icnl9951r_fw_$m.bin" ]; then echo "unknown screen, touch will not work: see /usr/local/libexec/tab-panel" >&2; exit 0; fi
+[ "$(readlink $F/chipone_firmware.bin)" = "chipone/chipone_icnl9951r_fw_$m.bin" ] || ln -sfn "chipone/chipone_icnl9951r_fw_$m.bin" $F/chipone_firmware.bin
+mkdir -p /run/eyahos; echo "$m" > /run/eyahos/panel; echo "screen maker: $m"

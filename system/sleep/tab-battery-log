@@ -1,0 +1,4 @@
+#!/bin/sh
+# Record battery level and low-power counters at each sleep and wake, to measure standby drain.
+B=/sys/class/power_supply/battery
+echo "$(date '+%F %T') $1 $2 $(cat $B/capacity)% $(cat $B/voltage_now)uV $(cat $B/status) $(for f in vlow vmin; do printf '%s=%s ' $f "$(awk '/Count/{print $2}' /sys/kernel/debug/qcom_stats/$f 2>/dev/null)"; done)" >> /var/log/tab-battery.log

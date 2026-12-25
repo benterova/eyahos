@@ -1,0 +1,15 @@
+[Unit]
+Description=Lock when the magnetic cover closes
+After=hexagonrpcd.service
+PartOf=hexagonrpcd.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/libexec/tab-cover /usr/local/libexec/tab-cover-action
+Restart=always
+RestartSec=10
+# The lock command keeps running for its sleep timer, also when this service restarts.
+KillMode=process
+
+[Install]
+WantedBy=graphical.target

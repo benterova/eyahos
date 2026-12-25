@@ -1,0 +1,16 @@
+[Unit]
+Description=Run the graphics chip at its real clock rate
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service systemd-udev-trigger.service
+Before=cosmic-tablet.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/tab-gpuclk start
+ExecStop=/usr/local/libexec/tab-gpuclk stop
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target

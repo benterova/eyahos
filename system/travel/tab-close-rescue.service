@@ -1,0 +1,8 @@
+[Unit]
+Description=Close the USB rescue shell after a good start
+After=ssh.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/travel/close-rescue
+[Install]
+WantedBy=multi-user.target

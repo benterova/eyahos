@@ -1,0 +1,102 @@
+--- a/src/orientation.c
++++ b/src/orientation.c
+@@ -79,11 +79,8 @@
+         }
+         return TILT_UNDEFINED;
+ }
+-#define RADIANS_TO_DEGREES 180.0/M_PI
+-#define SAME_AXIS_LIMIT 5
++#define RADIANS_TO_DEGREES (180.0/M_PI)
+ 
+-#define THRESHOLD_LANDSCAPE  35
+-#define THRESHOLD_PORTRAIT  35
+ #define THRESHOLD_FACE_DOWN  70
+ #define THRESHOLD_TILT  20
+ #define TILT_MAX  90
+@@ -124,52 +121,49 @@
+         return ret;
+ }
+ 
++/*
++ * Local change for a tablet: the original turns at 35 degrees, which is reached by a movement of
++ * the wrist. This follows the rules of Android's WindowOrientationListener:
++ *  - a new orientation is taken only within ENTER_ANGLE of its axis, so the device must be turned
++ *    by 90 - ENTER_ANGLE = 67 degrees to leave the present one;
++ *  - a device that lies almost flat keeps its orientation, because gravity says little then;
++ *  - while the device is being moved or shaken, the reading is not gravity alone and is ignored.
++ */
++#define ENTER_ANGLE  23
++#define MIN_INCLINATION  25     /* 0 is flat on a table, 90 is upright */
++#define MIN_G  0.85
++#define MAX_G  1.15
++
+ OrientationUp
+ orientation_calc (OrientationUp prev,
+                   int in_x, int in_y, int in_z,
+                   AccelScale scale)
+ {
+-        OrientationUp ret = prev;
+-        int x, y, z;
+-        int portrait_rotation;
+-        int landscape_rotation;
++        double x, y, z, in_plane, total, angle;
++        double enter = ENTER_ANGLE;
+ 
+-        /* this code expects 1G ~= 256 */
+-        x = SCALE(x);
+-        y = SCALE(y);
+-        z = SCALE(z);
++        x = (double) in_x * scale.x / 9.81;
++        y = (double) in_y * scale.y / 9.81;
++        z = (double) in_z * scale.z / 9.81;
+ 
+-        portrait_rotation  = round(atan2(x, sqrt(y * y + z * z)) * RADIANS_TO_DEGREES);
+-        landscape_rotation = round(atan2(y, sqrt(x * x + z * z)) * RADIANS_TO_DEGREES);
++        in_plane = sqrt (x * x + y * y);
++        total = sqrt (x * x + y * y + z * z);
+ 
+-        /* Don't change orientation if we are on the common border of two thresholds */
+-        if (abs(portrait_rotation) > THRESHOLD_PORTRAIT && abs(landscape_rotation) > THRESHOLD_LANDSCAPE)
++        if (total < MIN_G || total > MAX_G)
++                return prev;
++        if (asin (MIN (in_plane / total, 1.0)) * RADIANS_TO_DEGREES < MIN_INCLINATION)
+                 return prev;
+ 
+-        /* Portrait check */
+-        if (abs(portrait_rotation) > THRESHOLD_PORTRAIT) {
+-                ret = (portrait_rotation > 0) ? ORIENTATION_LEFT_UP : ORIENTATION_RIGHT_UP;
+-
+-                /* Some threshold to switching between portrait modes */
+-                if (prev == ORIENTATION_LEFT_UP || prev == ORIENTATION_RIGHT_UP) {
+-                        if (abs(portrait_rotation) < SAME_AXIS_LIMIT) {
+-                                ret = prev;
+-                        }
+-                }
+-
+-        } else {
+-                /* Landscape check */
+-                if (abs(landscape_rotation) > THRESHOLD_LANDSCAPE) {
+-                        ret = (landscape_rotation > 0) ? ORIENTATION_BOTTOM_UP : ORIENTATION_NORMAL;
+-
+-                        /* Some threshold to switching between landscape modes */
+-                        if (prev == ORIENTATION_BOTTOM_UP || prev == ORIENTATION_NORMAL) {
+-                                if (abs(landscape_rotation) < SAME_AXIS_LIMIT) {
+-                                        ret = prev;
+-                                }
+-                        }
+-                }
+-        }
++        /* Without a previous orientation the nearest one is right */
++        if (prev == ORIENTATION_UNDEFINED)
++                enter = 45;
++
++        /* How far the up direction is from the y axis: 0 to 90 */
++        angle = atan2 (fabs (x), fabs (y)) * RADIANS_TO_DEGREES;
++        if (angle <= enter)
++                return y > 0 ? ORIENTATION_BOTTOM_UP : ORIENTATION_NORMAL;
++        if (angle >= 90 - enter)
++                return x > 0 ? ORIENTATION_LEFT_UP : ORIENTATION_RIGHT_UP;
+ 
+-        return ret;
++        return prev;
+ }

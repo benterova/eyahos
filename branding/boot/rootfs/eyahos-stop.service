@@ -1,0 +1,11 @@
+# /etc/systemd/system/eyahos-stop.service: the egg closes when the tablet switches off or restarts.
+# Nothing waits for it, and it shows the text again if switching off takes longer than 25 seconds.
+[Unit]
+Description=eyahOS shutdown picture
+DefaultDependencies=no
+
+[Service]
+ExecStart=-/usr/lib/eyahos/eyahos-splash stop --limit 25
+
+[Install]
+WantedBy=poweroff.target reboot.target halt.target

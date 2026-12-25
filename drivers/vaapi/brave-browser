@@ -1,0 +1,10 @@
+#!/bin/bash
+# In place of Brave's own start script, which dpkg-divert keeps as brave-browser.distrib. Every start passes here: the
+# icon, links from other apps, and installed web apps, whose launchers have no place for options.
+D=${BRAVE_VIDEO_DIR:-/usr/local/lib/brave-video}
+if [ -r "$D/venus_drv_video.so" ] && [ ! -e /etc/brave-video.off ]; then
+    export LIBVA_DRIVERS_PATH="$D" LIBVA_DRIVER_NAME=venus LIBVA_MESSAGING_LEVEL=1
+    set -- --render-node-override=/dev/dri/renderD128 --load-extension="$D/no-av1" "$@"
+fi
+# Brave's script finds its folder, and the path for new web app launchers, from $0. So $0 must stay this file.
+exec bash -c '. "$0.distrib"' "$(readlink -f "$0")" "$@"

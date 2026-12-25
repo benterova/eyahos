@@ -1,0 +1,22 @@
+#!/bin/bash
+# Which name lookup the tablet uses. Tailscale sends all lookups to a server at home. A network with a login page lets
+# nothing through to it before the login, so there the network's own lookup has to be used, or the page cannot open.
+# Run after every change of the network (50-tab-dns): uses the network's own lookup, looks whether the internet is
+# there, and only then goes back to Tailscale's. It judges what is true now, not what an event said, because events
+# come in bundles and late. Calls that come while it works are answered by one more look at the end.
+P=/run/tab-dns.pending; touch $P; exec 9>/run/tab-dns.lock; flock 9
+say(){ logger -t tab-dns "$*"; }
+use(){ timeout 5 tailscale set --accept-dns=$1 2>/dev/null; }
+look(){
+  use false; c=$(timeout 20 nmcli -t networking connectivity check 2>/dev/null)
+  if [ "$c" != full ]; then say "internet: ${c:-unknown}, the network's own lookup"; return; fi
+  tailscale status >/dev/null 2>&1 || { say "Tailscale is off, the network's own lookup"; return; }
+  # Tailscale may need a moment on a new network. Its lookup is kept only if it answers.
+  for i in 1 2 3 4 5; do
+    use true
+    if timeout 4 getent ahostsv4 network-test.debian.org >/dev/null; then say "internet: full, Tailscale's lookup"; return; fi
+    use false; sleep 3
+  done
+  say "Tailscale's lookup does not answer here, the network's own lookup"
+}
+while [ -e $P ]; do rm -f $P; look; done

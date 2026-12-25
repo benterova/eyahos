@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube without AV1",
+  "description": "The tablet has no AV1 hardware decoder. YouTube then sends VP9 or H.264, which it has.",
+  "version": "1.0",
+  "content_scripts": [{
+    "matches": ["https://*.youtube.com/*", "https://*.youtube-nocookie.com/*"],
+    "js": ["no-av1.js"],
+    "run_at": "document_start",
+    "all_frames": true,
+    "world": "MAIN"
+  }]
+}

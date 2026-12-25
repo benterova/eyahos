@@ -1,0 +1,12 @@
+[Unit]
+Description=Bring the speaker volume back
+After=wireplumber.service pipewire.service
+PartOf=wireplumber.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/cosmic-tablet/volume restore
+
+[Install]
+WantedBy=wireplumber.service

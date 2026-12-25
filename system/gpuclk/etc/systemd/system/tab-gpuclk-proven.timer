@@ -1,0 +1,9 @@
+[Unit]
+Description=The corrected graphics clock has lasted a minute
+
+[Timer]
+OnBootSec=100
+Unit=tab-gpuclk-proven.service
+
+[Install]
+WantedBy=timers.target

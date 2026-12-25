@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for cosmic-files-applet. That one draws desktop icons on a surface as large as the screen, on the same layer as
+# the home screen: started last it lies above home and takes every touch. The session expects a program that keeps running.
+exec sleep infinity

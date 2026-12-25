@@ -1,0 +1,31 @@
+#!/bin/bash
+# Reconnects Wi-Fi after a failed roam. When a handshake fails, NetworkManager asks for a new password. Without anybody to
+# ask it gives up on the network until the user connects by hand. Here only a connection that worked before is retried, so
+# a wrong password still ends in an error, and switching Wi-Fi off or disconnecting by hand is left alone.
+# Seen in the log: "disconnected during association, asking for new key", then "no-secrets".
+D=${1:-wlan0}; NM=org.freedesktop.NetworkManager
+path() { busctl call $NM /org/freedesktop/NetworkManager $NM GetDeviceByIpIface s "$D" 2>/dev/null | cut -d'"' -f2; }
+state() { nmcli -g GENERAL.STATE device show "$D" 2>/dev/null | cut -d' ' -f1; }
+retry() {
+  for t in 3 10 30 60 120 300; do
+    sleep "$t"
+    # 30 = disconnected. Anything else: connected, connecting again, or switched off
+    [ "$(state)" = 30 ] || return
+    echo "Wi-Fi gave up after a failed handshake, connecting again"
+    nmcli -w 45 connection up uuid "$1" >/dev/null 2>&1 && { echo "connected"; return; }
+  done
+  echo "still no connection"
+}
+until P=$(path) && [ -n "$P" ]; do sleep 5; done
+good= lost=
+[ "$(state)" = 100 ] && good=$(nmcli -g GENERAL.CON-UUID device show "$D")
+# StateChanged (new, old, reason). 100 = activated, 60 = needs a password, 120 = failed; reason 7 = no secrets
+while read -r _ _ new _ old _ reason; do
+  new=${new%%[!0-9]*}; old=${old%%[!0-9]*}; reason=${reason%%[!0-9]*}
+  case $new:$old:$reason in
+    100:*) good=$(nmcli -g GENERAL.CON-UUID device show "$D"); lost= ;;
+    60:100:*) lost=$good ;;
+    120:60:7) [ -n "$lost" ] && { [ -n "$job" ] && kill "$job" 2>/dev/null; retry "$lost" & job=$!; }; lost= ;;
+  esac
+done < <(exec gdbus monitor --system --dest $NM --object-path "$P" | stdbuf -oL sed -n 's/.*Device\.StateChanged (uint32 /StateChanged ( /p' | stdbuf -oL sed 's/uint32 //g; s/StateChanged ( \([0-9]*\), \([0-9]*\), \([0-9]*\).*/x x \1 x \2 x \3/')
+exit 1   # NetworkManager is gone; systemd starts this again

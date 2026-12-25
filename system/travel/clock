@@ -1,0 +1,12 @@
+#!/bin/sh
+# The clock chip counts on while the tablet is off, but Linux cannot set it, so it does not know the date. Remember the
+# difference while the time is known from the internet, and use it at the next start, also without internet.
+F=/var/lib/tab-clock-offset; R=/sys/class/rtc/rtc0/since_epoch
+case "$1" in
+save) [ "$(timedatectl show -p NTPSynchronized --value)" = yes ] || exit 0
+      echo $(( $(date +%s) - $(cat $R) )) > $F.new && mv $F.new $F ;;
+load) [ -s $F ] || exit 0
+      t=$(( $(cat $R) + $(cat $F) ))
+      # Never go back: a reset chip would give a time in the past.
+      [ "$t" -gt "$(date +%s)" ] && date -s "@$t" >/dev/null; exit 0 ;;
+esac

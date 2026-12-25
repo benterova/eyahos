@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Voice typing
+Comment=Tap to start talking, tap again to type the text
+Exec=/usr/local/bin/tablet-dictate
+Icon=audio-input-microphone
+Categories=Utility;Accessibility;

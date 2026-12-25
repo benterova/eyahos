@@ -1,0 +1,15 @@
+[Unit]
+Description=Stop charging when the battery is too hot or too cold
+DefaultDependencies=no
+After=systemd-modules-load.service systemd-udevd.service local-fs.target
+Before=sysinit.target
+ConditionPathExists=!/sys/bus/i2c/drivers/cx25890h-charger/0-006a
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The charger is not in the device tree, so it is added by hand. The driver cannot raise any limit; it only stops charging.
+ExecStart=/bin/sh -c 'modprobe cw2217_battery; modprobe cx25890h_charger guard=1 && echo cx25890h 0x6a > /sys/bus/i2c/devices/i2c-0/new_device && test -e /sys/bus/i2c/drivers/cx25890h-charger/0-006a'
+
+[Install]
+WantedBy=sysinit.target

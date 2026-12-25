@@ -1,0 +1,11 @@
+[Unit]
+Description=Set the tablet's factory Bluetooth address
+Wants=bluetooth.service
+After=bluetooth.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/tab-bt-address
+
+[Install]
+WantedBy=multi-user.target

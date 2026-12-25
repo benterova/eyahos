@@ -1,0 +1,17 @@
+# Nothing on a Wi-Fi network may open a connection to the tablet. Tailscale, the USB cable and the tablet itself are not limited.
+# Own table: Tailscale's rules stay untouched.
+table inet travel
+delete table inet travel
+table inet travel {
+	chain input {
+		type filter hook input priority -10; policy accept;
+		iifname { "lo", "tailscale0", "usb0" } accept
+		ct state established,related accept
+		ct state invalid drop
+		meta l4proto { icmp, ipv6-icmp } accept
+		udp dport { 68, 546 } accept
+		udp dport 41641 accept
+		udp dport 5353 accept
+		counter drop
+	}
+}

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Installed as cosmic-launcher, cosmic-app-library and cosmic-workspaces: starts the real program when it is asked for,
+# not with the desktop. The first start only makes it wait for calls, so it is called again once it listens.
+n=${0##*/}; p=/usr/lib/cosmic-tablet/bin/$n
+case $n in
+  cosmic-launcher) id=com.system76.CosmicLauncher ;;
+  cosmic-app-library) id=com.system76.CosmicAppLibrary ;;
+  cosmic-workspaces) id=com.system76.CosmicWorkspaces ;;
+  *) echo "unknown name: $n" >&2; exit 1 ;;
+esac
+up() { busctl --user --no-pager status "$id" >/dev/null 2>&1; }
+if ! up; then
+  systemd-run --user --quiet --collect --unit="$n" --slice=session.slice -p PartOf=cosmic-session.target "$p" 2>/dev/null
+  i=0; until up; do i=$((i + 1)); [ $i -gt 60 ] && exit 1; sleep 0.05; done
+  # It listens before it knows the screens, and a call that comes too early opens nothing.
+  [ "$n" != cosmic-workspaces ] || sleep 0.5
+fi
+exec "$p" "$@"

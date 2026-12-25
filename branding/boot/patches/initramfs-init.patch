@@ -1,0 +1,38 @@
+--- a/boot/initramfs-init	2026-12-23 19:00:19.537824634 -0500
++++ b/boot/initramfs-init	2026-12-23 19:29:54.545379507 -0500
+@@ -13,6 +13,19 @@
+ mount -t tmpfs tmpfs /run
+ mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
+ 
++# The boot picture. It runs on beside systemd and ends by itself when the desktop appears. show_text ends it at once and
++# brings the text back; call it before anything that a person must read.
++SPLASH=""
++if [ -x /lib/eyahos/eyahos-splash ]; then
++    SPLASH="$(/lib/eyahos/eyahos-splash boot 2>/dev/null)"
++    # No picture (asked for, or the program is broken): let the kernel print its messages as it did without it.
++    [ -n "$SPLASH" ] || echo 7 > /proc/sys/kernel/printk
++fi
++show_text() {
++    [ -n "$SPLASH" ] && /lib/eyahos/eyahos-splash text "$SPLASH" "$1"
++    SPLASH=""
++}
++
+ exec </dev/tty0 >/dev/tty0 2>&1 || true
+ echo "=== Galaxy Tab A9+ (SM-X210) Mainline Linux 7.3 + Debian Initramfs ==="
+ echo "<6>gta9pwifi-initramfs: starting" > /dev/kmsg 2>/dev/null || true
+@@ -132,6 +145,7 @@
+     case "$TRIES" in ''|*[!0-9]*) TRIES=0 ;; esac
+     if [ "$TRIES" -ge 3 ] || grep -qw tabhold /proc/cmdline; then
+         rm -f "$TRIES_FILE"; sync
++        show_text "paused by the start script"
+         echo "=== PAUSED for the PC after failed starts. To try again, hold Power + Volume Down. ==="
+         echo "<6>gta9pwifi-initramfs: paused" > /dev/kmsg 2>/dev/null || true
+         while [ ! -e /run/go ]; do sleep 1; done
+@@ -147,6 +161,7 @@
+     exec switch_root /newroot /sbin/init
+ fi
+ 
++show_text "the system was not found"
+ echo "================================================================"
+ echo "ERROR: No Debian rootfs found!"
+ echo "Detected block partitions (/proc/partitions):"

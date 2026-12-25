@@ -1,0 +1,14 @@
+#!/bin/sh
+# Loads gta9pwifi_gpuclk. A mark on the storage says that the clock was changed and has not proven itself yet. If it is
+# still there at the next start, the tablet died within a minute, and the clock is left alone until "tab-gpuclk retry".
+M=/var/lib/tab-gpuclk.trying
+case $1 in
+start)
+  [ ! -e $M ] || { echo "the last start with the corrected clock did not last a minute, leaving it alone"; exit 0; }
+  for i in $(seq 50); do [ -e /sys/class/devfreq/5900000.gpu ] && break; sleep .1; done
+  : > $M; sync $M
+  modprobe gta9pwifi_gpuclk || rm -f $M ;;
+proven) if lsmod | grep -q '^gta9pwifi_gpuclk '; then rm -f $M; fi ;;
+stop) if lsmod | grep -q '^gta9pwifi_gpuclk '; then rm -f $M; fi ;;
+retry) rm -f $M; exec "$0" start ;;
+esac

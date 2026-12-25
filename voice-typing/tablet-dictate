@@ -1,0 +1,47 @@
+#!/bin/bash
+# Voice typing, entirely on the tablet. Run once to start recording, again to stop and type the text.
+# Usage: tablet-dictate [--file clip.wav]    DICTATE_MODEL=large uses the bigger, slower model.
+# For the on-screen keyboard: "start" records, "stop" prints the text and types nothing, "cancel" discards.
+set -u
+D=/opt/parakeet; M=$D/${DICTATE_MODEL:-small}
+R=${XDG_RUNTIME_DIR:-/tmp}/tablet-dictate; W=$R/clip.wav; mkdir -p "$R"; chmod 700 "$R"
+say() { command -v notify-send >/dev/null && notify-send -a "Voice typing" -t 2500 "$1" 2>/dev/null; echo "$1" >&2; }
+transcribe() {
+  "$D/bin/sherpa-onnx-offline" --num-threads=2 --model-type=nemo_transducer --tokens="$M/tokens.txt" \
+    --encoder="$M/encoder.int8.onnx" --decoder="$M/decoder.int8.onnx" --joiner="$M/joiner.int8.onnx" "$1" 2>&1 |
+  python3 -c 'import sys,json
+for l in sys.stdin:
+    l=l.strip()
+    if l.startswith("{") and "\"text\"" in l: print(json.loads(l)["text"].strip())'
+}
+[ -d "$M" ] || { say "Speech model not found: $M"; exit 1; }
+if [ "${1:-}" = --file ]; then transcribe "$2"; exit; fi
+recording() { p=$(cat "$R/pid" 2>/dev/null) && [ -n "$p" ] && [ "$(cat /proc/$p/comm 2>/dev/null)" = pw-record ]; }
+finish() { kill -INT "$p"; rm -f "$R/pid"; for i in $(seq 20); do [ -d /proc/$p ] || break; sleep 0.1; done; }
+begin() {
+  # A forgotten recording ends by itself after two minutes.
+  rm -f "$W"; timeout -s INT 120 pw-record --rate 16000 --channels 1 --format s16 "$W" 9>&- >/dev/null 2>&1 & t=$!
+  for i in $(seq 10); do sleep 0.05; p=$(pgrep -P $t -x pw-record) && break; done
+  sleep 0.3; [ -n "$p" ] && [ -d /proc/$p ] || return 1
+  echo $p > "$R/pid"
+}
+case "${1:-}" in
+  start|stop|cancel)
+    exec 9>"$R/lock"; flock -w 5 9 || exit 1
+    case $1 in
+      start) recording && finish; begin;;
+      cancel) recording && finish; rm -f "$W";;
+      stop) recording || exit 1; finish; t=$(transcribe "$W"); rm -f "$W"; [ -n "$t" ] || exit 1; printf '%s\n' "$t";;
+    esac
+    exit;;
+esac
+exec 9>"$R/lock"; flock -n 9 || { say "Still working on the last recording"; exit 1; }
+if recording; then
+  finish
+  say "Writing..."; t=$(transcribe "$W"); rm -f "$W"
+  [ -n "$t" ] || { say "No speech heard"; exit 1; }
+  printf %s "$t" | wl-copy 9>&-; wtype -- "$t " 2>/dev/null || say "Copied. Paste to insert it."
+else
+  begin || { say "No microphone available"; exit 1; }
+  say "Listening. Run again to stop."
+fi

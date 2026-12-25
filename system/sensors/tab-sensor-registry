@@ -1,0 +1,12 @@
+#!/bin/sh
+# The sensor chip needs the calibration that Android made for this one tablet. Copies it once from the persist partition.
+# debugfs opens the partition read-only (-c), so nothing there can change.
+F=/usr/share/qcom/sm6375/Samsung/gta9pwifi; D=/dev/disk/by-partlabel/persist
+[ -s /run/eyahos/panel ] && cp /run/eyahos/panel "$F/socinfo/lcd_tp_info"
+[ -s "$F/sensors/sns_reg_version" ] && exit 0
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+debugfs -c -R "rdump /sensors/registry $T" "$D" 2>/dev/null
+[ -d "$T/registry/registry" ] || { echo "no sensor calibration found in persist, the sensors will not work" >&2; exit 0; }
+rm -rf "$F/sensors/registry"; cp -r "$T/registry/registry" "$F/sensors/registry"
+cp "$T/registry/sns_reg_version" "$F/sensors/sns_reg_version" 2>/dev/null || printf 'version=1\0' > "$F/sensors/sns_reg_version"
+chown -R 0:0 "$F/sensors"; chmod -R u=rwX,go=rX "$F/sensors"; sync; echo "sensor calibration copied: $(ls "$F/sensors/registry" | wc -l) files"

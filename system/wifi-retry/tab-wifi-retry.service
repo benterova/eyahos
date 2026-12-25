@@ -1,0 +1,13 @@
+[Unit]
+Description=Reconnect Wi-Fi after a failed roam
+After=NetworkManager.service
+PartOf=NetworkManager.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/libexec/tab-wifi-retry
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

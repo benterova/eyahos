@@ -1,0 +1,56 @@
+--- a/scripts/build-boot-images.sh	2026-12-23 19:00:19.538489102 -0500
++++ b/scripts/build-boot-images.sh	2026-12-23 19:23:59.884470678 -0500
+@@ -13,6 +13,8 @@
+ HEADER_VER="4"
+ AVB_KEY=""
+ EXTRA_CMDLINE=""
++SPLASH_DIR=""
++MESSAGES="loglevel=7"
+ IGNORE_UNUSED="clk_ignore_unused pd_ignore_unused "
+ MKBOOTIMG_BIN="${MKBOOTIMG_BIN:-mkbootimg}"
+ UNPACK_BIN="${UNPACK_BIN:-unpack_bootimg}"
+@@ -32,6 +34,8 @@
+   --header-version <v>   Android boot header version: 4 (default) or 3 (One UI 7, no init_boot)
+   --avb-key <pem>        RSA4096 PEM key for AVB signing (auto-generated in --out if omitted)
+   --extra-cmdline <s>    Words to add to the kernel command line, such as tabhold
++  --splash <dir>         Add the boot picture (eyahos-splash and eyahos_panic.ko from this folder) and keep kernel messages
++                         off the screen; they stay complete in dmesg and the journal
+   --drop-unused          Let the kernel turn off clocks and power domains that no driver uses
+   -h, --help             Show this help
+ EOF
+@@ -48,6 +52,7 @@
+     --header-version) HEADER_VER="$2"; shift 2 ;;
+     --avb-key)        AVB_KEY="$2"; shift 2 ;;
+     --extra-cmdline)  EXTRA_CMDLINE=" $2"; shift 2 ;;
++    --splash)         SPLASH_DIR="$2"; MESSAGES="quiet loglevel=3 logo.nologo vt.global_cursor_default=0 rdinit=/lib/eyahos/init"; shift 2 ;;
+     --drop-unused)    IGNORE_UNUSED=""; shift ;;
+     -h|--help) usage; exit 0 ;;
+     *) echo "Unknown argument: $1" >&2; usage; exit 1 ;;
+@@ -128,6 +133,18 @@
+ else
+   echo "WARNING: No busybox binary found; pass --busybox /path/to/busybox-aarch64" >&2
+ fi
++if [ -n "$SPLASH_DIR" ]; then
++  # The panic helper is a module: it must be built for this kernel, or the picture will not start.
++  release="$(strings -n 20 "$IMAGE" | grep -m1 -oP '^Linux version \K\S+' || true)"
++  magic="$(modinfo -F vermagic "$SPLASH_DIR/eyahos_panic.ko" | cut -d' ' -f1)"
++  [ -n "$release" ] && [ "$release" = "$magic" ] || { echo "ERROR: eyahos_panic.ko is for '$magic', the kernel is '$release'" >&2; exit 1; }
++  mkdir -p "$WORK/initramfs/lib/eyahos"
++  install -m755 "$SPLASH_DIR/eyahos-splash" "$WORK/initramfs/lib/eyahos/eyahos-splash"
++  install -m644 "$SPLASH_DIR/eyahos_panic.ko" "$WORK/initramfs/lib/eyahos/eyahos_panic.ko"
++  # The bootloader puts the ramdisk of boot.img behind the one of vendor_boot, so the /init of boot.img wins. A second name
++  # and rdinit= start this one, and boot.img does not have to be written again.
++  cp "$WORK/initramfs/init" "$WORK/initramfs/lib/eyahos/init"
++fi
+ (cd "$WORK/initramfs" && find . -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "$WORK/initramfs.cpio.gz")
+ 
+ if [ "$HEADER_VER" -eq 3 ]; then
+@@ -192,7 +209,7 @@
+   --ramdisk_offset 0x02000000
+   --tags_offset 0x01e00000
+   --dtb_offset 0x01f00000
+-  --vendor_cmdline "console=null console=tty0 fbcon=font:TER16x32 arm-smmu.disable_bypass=0 ${IGNORE_UNUSED}loglevel=7 bootconfig root=LABEL=${ROOT_LABEL} rw${EXTRA_CMDLINE}"
++  --vendor_cmdline "console=null console=tty0 fbcon=font:TER16x32 arm-smmu.disable_bypass=0 ${IGNORE_UNUSED}${MESSAGES} bootconfig root=LABEL=${ROOT_LABEL} rw${EXTRA_CMDLINE}"
+   --dtb "$DTB"
+   --vendor_ramdisk "$WORK/vendor_ramdisk00"
+   --vendor_boot "$OUT_DIR/vendor_boot.img"

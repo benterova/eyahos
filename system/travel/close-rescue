@@ -1,0 +1,8 @@
+#!/bin/sh
+# The boot image opens a root shell without a password on the USB cable. It is only for starts that fail, so close it
+# once SSH answers. If SSH does not run, the shell stays open as the way in.
+systemctl is-active --quiet ssh || exit 0
+for p in $(pgrep -x telnetd); do
+  grep -q ':/init.scope$' /proc/$p/cgroup && kill "$p"
+done
+exit 0

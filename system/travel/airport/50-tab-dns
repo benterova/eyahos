@@ -1,0 +1,10 @@
+#!/bin/bash
+# NetworkManager: decide the name lookup again whenever the network changes. See tab-dns.
+run(){ systemd-run -q --no-block --collect /usr/local/sbin/tab-dns; }
+case $2 in
+  up|down) case $1 in wl*|en*|eth*|airport*) run;; esac;;
+  connectivity-change)
+    # FULL with Tailscale's lookup in use is the normal state: nothing to decide.
+    [ "$CONNECTIVITY_STATE" = FULL ] && tailscale debug prefs 2>/dev/null | grep -q '"CorpDNS": true' || run;;
+esac
+exit 0

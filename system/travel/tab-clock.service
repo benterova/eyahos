@@ -1,0 +1,13 @@
+[Unit]
+Description=Set the time from the clock chip
+DefaultDependencies=no
+After=local-fs.target
+Before=time-set.target sysinit.target systemd-timesyncd.service shutdown.target
+Wants=time-set.target
+Conflicts=shutdown.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/travel/clock load
+[Install]
+WantedBy=sysinit.target

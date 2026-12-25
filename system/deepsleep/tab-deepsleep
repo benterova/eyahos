@@ -1,0 +1,68 @@
+#!/bin/bash
+# Deep sleep for the Galaxy Tab A9+. systemd runs this before and after every sleep (system-sleep directory).
+# Before: on battery and with no sound open, load the two drivers that let the whole chip switch off, have storage powered down
+# (its controller loses its settings in deep sleep) and stop the motion sensor. In every other case the tablet sleeps as before.
+# After: undo all that and write to storage. If storage does not answer within 15 s, restart: nothing could be saved any more.
+# If two deep sleeps in a row did not end properly, deep sleep stays off until: rm /var/lib/tab-deepsleep/failed
+# Switch it off by hand: touch /var/lib/tab-deepsleep/off
+S=/var/lib/tab-deepsleep
+U=/sys/devices/platform/soc@0/4804000.ufshc/spm_lvl
+log() { echo "$(date '+%F %T') $*" >> $S/log; }
+nap() { read -r -t "$1" <> <(:); }
+entered() { local w c; while read -r w c; do [ "$w" = Count: ] && echo "$c"; done < /sys/kernel/debug/qcom_stats/vmin; }
+
+undo() {
+	rmmod gta9pwifi_mpm 2>/dev/null
+	rmmod gta9pwifi_sleep 2>/dev/null
+	echo 3 > $U
+	systemctl start --no-block iio-sensor-proxy
+}
+
+before() {
+	local n=0 f s why=
+	mkdir -p $S /run/tab-deepsleep
+	rm -f /run/tab-deepsleep/start /run/tab-deepsleep/ok
+	[ -e $S/failed ] && read -r n < $S/failed
+	[ -e $S/off ] && why="switched off"
+	[ "${n:-0}" -ge 2 ] && why="the last two did not end properly"
+	read -r s < /sys/class/power_supply/battery/status
+	[ "$s" = Discharging ] || why="$s"
+	for f in /proc/asound/card0/pcm*/sub*/status; do
+		read -r s < "$f"
+		[ "$s" = closed ] || why="sound is open"
+	done
+	[ "$why" ] && { log "ordinary sleep: $why"; return; }
+	echo $((n + 1)) > $S/failed
+	timeout 5 systemctl stop iio-sensor-proxy
+	if echo 5 > $U && modprobe gta9pwifi_sleep level=2 && modprobe gta9pwifi_mpm timer_s=60; then
+		echo "$(date +%s) $(entered) $(cat /sys/class/power_supply/battery/capacity)" > /run/tab-deepsleep/start
+	else
+		undo
+		rm -f $S/failed
+		log "ordinary sleep: a driver did not load"
+	fi
+	sync
+}
+
+after() {
+	local t c b i
+	[ -e /run/tab-deepsleep/start ] || return
+	read -r t c b < /run/tab-deepsleep/start
+	rm -f /run/tab-deepsleep/start
+	( echo "$t" > $S/check && sync $S/check && : > /run/tab-deepsleep/ok ) &
+	for ((i = 0; i < 300; i++)); do
+		[ -e /run/tab-deepsleep/ok ] && break
+		nap 0.05
+	done
+	if [ ! -e /run/tab-deepsleep/ok ]; then
+		echo "tab-deepsleep: storage gone after deep sleep, restarting" > /dev/kmsg
+		echo 1 > /proc/sys/kernel/sysrq
+		echo b > /proc/sysrq-trigger
+	fi
+	undo
+	rm -f $S/failed
+	log "deep sleep: $(($(date +%s) - t)) s, deepest state entered $(($(entered) - c)) times, battery $b -> $(cat /sys/class/power_supply/battery/capacity) %"
+}
+
+[ "$2" = suspend ] && case $1 in pre) before ;; post) after ;; esac
+exit 0

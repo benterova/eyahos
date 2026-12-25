@@ -1,0 +1,14 @@
+[Unit]
+Description=Refuse connections from Wi-Fi networks
+DefaultDependencies=no
+After=systemd-modules-load.service local-fs.target
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /usr/local/lib/travel/firewall.nft
+ExecStop=/usr/sbin/nft delete table inet travel
+[Install]
+WantedBy=multi-user.target

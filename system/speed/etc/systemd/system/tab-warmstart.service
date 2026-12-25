@@ -1,0 +1,18 @@
+[Unit]
+Description=Read what programs need to start, after the desktop is up
+After=graphical.target
+ConditionPathExists=/var/lib/warmstart.list
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/sleep 5
+ExecStart=/usr/local/libexec/warmstart load /var/lib/warmstart.list
+Nice=19
+IOSchedulingClass=idle
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical.target

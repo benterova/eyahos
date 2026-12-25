@@ -1,0 +1,23 @@
+#!/bin/sh
+# What the power button does while the screen is on. Bound to the PowerOff system action in COSMIC's shortcuts.
+#   Lock, then turn the screen off. On battery, sleep a minute later unless sound is playing.
+# While the screen is off the compositor handles the button itself: it turns the screen on and this does not run.
+# "idle" is the lock command of cosmic-idle, which has turned the screen off by then.
+# "locked" comes from cosmic-idle after half a minute without a touch. It only turns off the screen of a locked session.
+token="$XDG_RUNTIME_DIR/tablet-power-token"
+if [ "$1" = locked ]; then
+  # The lock screen keeps this file while it is up. logind's LockedHint is not set by COSMIC.
+  s=$(loginctl show-seat seat0 -p ActiveSession --value)
+  [ -e "$XDG_RUNTIME_DIR/cosmic-greeter-$s.lock" ] && wlopm | grep -qw on || exit 0
+else
+  loginctl lock-session; [ "$1" = idle ] && exit
+  sleep 0.3
+fi
+wlopm --off '*'
+echo $$ > "$token"; sleep 60
+while [ "$(cat "$token" 2>/dev/null)" = $$ ] && wlopm | grep -qw off; do
+  if grep -qx Discharging /sys/class/power_supply/*/status && ! pactl list short sinks 2>/dev/null | grep -q RUNNING; then
+    exec systemctl suspend
+  fi
+  sleep 60
+done

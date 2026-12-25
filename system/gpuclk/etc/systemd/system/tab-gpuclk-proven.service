@@ -1,0 +1,6 @@
+[Unit]
+Description=Remember that the corrected graphics clock is stable
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/tab-gpuclk proven
