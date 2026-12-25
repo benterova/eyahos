@@ -17,7 +17,7 @@ get() {
     mkdir -p "$d/.cargo"; cp "$REPO/packaging/desktop/toolkit.toml" "$d/.cargo/config.toml"
     # Some locks have a slash after the name, as the launcher does.
     sed -i -E "s|(pop-os/libcosmic(\.git)?/?(\?[a-z]+=[^#\"]*)?#)[0-9a-f]{40}|\1$TOOLKIT|" "$d/Cargo.lock"
-    ! grep 'pop-os/libcosmic[^"]*#' "$d/Cargo.lock" | grep -qv "#$TOOLKIT" || die "$name: its Cargo.lock still names another toolkit"
+    [ -z "$(grep 'pop-os/libcosmic[^"]*#' "$d/Cargo.lock" | grep -v "#$TOOLKIT")" ] || die "$name: its Cargo.lock still names another toolkit"
   fi
   echo "$stamp" > "$d/.eyahos-rev"; echo "fetched $name ${rev:0:10}"
 }
