@@ -22,9 +22,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
-const APPEAR: Duration = Duration::from_millis(240);
-const FRAME: Duration = Duration::from_millis(16);
-
 /// What is known about an application that records. Kept as long as its call.
 struct Info {
     names: Vec<String>,
@@ -52,7 +49,7 @@ pub struct App {
     /// home screen, so on lifting the finger the window can be in front although it was hidden.
     in_front: bool,
     /// When the pill began to appear. Nothing while there is no call.
-    appeared: Option<Instant>,
+    pub appeared: Option<Instant>,
     wake: Option<task::Handle>,
 }
 
@@ -60,7 +57,7 @@ pub struct App {
 pub enum Message {
     Sound(sound::Event),
     WindowsChanged,
-    /// A second of the timer, a frame of the animation, or the beginning or end of a call.
+    /// A second of the timer, or the beginning or end of a call.
     Wake,
     Press,
     Tap(Rectangle),
@@ -91,15 +88,6 @@ impl App {
 
     fn window_id(&self, app: &str) -> Option<String> {
         self.window(app).map(|(_, window)| window.id)
-    }
-
-    /// How much of the pill is visible, from 0 to 1.
-    pub fn shown(&self, now: Instant) -> f32 {
-        let Some(appeared) = self.appeared else {
-            return 0.0;
-        };
-        let part = now.duration_since(appeared).as_secs_f32() / APPEAR.as_secs_f32();
-        1.0 - (1.0 - part.min(1.0)).powi(3)
     }
 
     fn streams(&mut self, streams: Vec<Stream>) {
@@ -263,12 +251,6 @@ impl App {
             // The next full second of the shown timer. A little later, so that it has certainly changed.
             let seconds = now.duration_since(call.since).as_secs() + 1;
             earlier(call.since + Duration::from_secs(seconds) + Duration::from_millis(5));
-        }
-        if self
-            .appeared
-            .is_some_and(|appeared| now < appeared + APPEAR)
-        {
-            earlier(now + FRAME);
         }
         next
     }

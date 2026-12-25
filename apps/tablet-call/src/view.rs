@@ -10,7 +10,6 @@ use cosmic::iced::{Alignment, Background, Border, Color, Length};
 use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, Theme, font, theme};
 use std::rc::Rc;
-use std::time::Instant;
 
 const MIC: &[u8] = include_bytes!("../data/icons/microphone.svg");
 const MIC_OFF: &[u8] = include_bytes!("../data/icons/microphone-off.svg");
@@ -98,7 +97,7 @@ impl App {
                 .into(),
             colors: pill_colors,
             muted: call.muted,
-            shown: self.shown(Instant::now()),
+            appeared: self.appeared,
             on_press: Message::Press,
             on_tap: Message::Tap,
             on_long_press: Message::OpenPopup,
