@@ -539,6 +539,10 @@ impl App {
         }
         self.sync_keyboard();
         self.sync_text_input();
+        if let Some(surfaces) = &mut self.surfaces {
+            surfaces.home.trim(now);
+            surfaces.sheet.trim(now);
+        }
         self.set_timer(now);
     }
 
@@ -625,8 +629,13 @@ impl App {
             .waiting
             .filter(|_| self.dirty || self.moving)
             .map(|since| since + FRAME_LIMIT);
+        let trim = self.surfaces.as_ref().and_then(|surfaces| {
+            let both = [&surfaces.home, &surfaces.sheet];
+            both.into_iter().filter_map(Surface::trim_at).min()
+        });
         let next = [
             Some(minute),
+            trim,
             frame,
             self.reload_at,
             self.ui.state.next_wake(),
