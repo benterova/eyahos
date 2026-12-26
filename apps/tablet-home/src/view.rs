@@ -117,7 +117,7 @@ pub fn home(state: &mut State, res: &mut Resources) -> Scene {
 /// The lines below the digits.
 const LINES: f32 = 82.0;
 /// Two lines of digits and the gaps below them, relative to the height of one.
-const DIGITS: f32 = 2.3;
+pub const DIGITS: f32 = 2.3;
 const CLOCK_TOP: f32 = 60.0;
 
 /// The height of the digits when nothing else needs the room.
@@ -204,6 +204,17 @@ fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32)
     // Below them are the date and the battery.
     let (top, digits) = clock_place(state);
     let gap = digits * 0.15;
+    if layout.portrait {
+        let end = x + digits_width(p, digits);
+        media_beside(state, p, end, x + width, top, digits);
+    }
+    // Without the corner below the alphabet, the button for the overview is at the end of the lines.
+    let (button, _) = state.recents_place();
+    let width = if layout.portrait && (x..x + width).contains(&button) {
+        button - RECENTS / 2.0 - 16.0 - x
+    } else {
+        width
+    };
     let mut y = top;
     for (text, weight, color) in [(&hour, 700, theme.text), (&minute, 300, theme.text)] {
         let size = p.size_for_height(digits, weight);
@@ -282,9 +293,25 @@ fn clock_column(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32)
     p.alpha = 1.0;
 }
 
-/// Height of all cards about files, applications and media.
+/// The width of two digits of the clock, whatever the time is.
+fn digits_width(p: &mut Painter<'_>, digits: f32) -> f32 {
+    let mut widest = 0.0_f32;
+    for weight in [700, 300] {
+        let size = p.size_for_height(digits, weight) * p.res.scale;
+        for digit in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+            widest = widest.max(p.res.fonts.run(digit, size, weight, None).width / p.res.scale);
+        }
+    }
+    2.0 * widest
+}
+
+/// Height of all cards about files, applications and media. In portrait media is beside the clock.
 pub fn cards_height(state: &State) -> f32 {
-    state.cards.len() as f32 * 68.0 + 92.0 * state.media_shown.pos.clamp(0.0, 1.0)
+    let cards = state.cards.len() as f32 * 68.0;
+    if state.layout().portrait {
+        return cards;
+    }
+    cards + 92.0 * state.media_shown.pos.clamp(0.0, 1.0)
 }
 
 /// Where the cards end in landscape: at the bottom, or above the open windows.
@@ -399,16 +426,18 @@ fn tasks_row(state: &State, p: &mut Painter<'_>, layout: &Layout, alpha: f32) {
     p.alpha = 1.0;
 }
 
-/// What is relevant now: files, new applications and media, from the bottom up.
+/// What is relevant now: files, new applications and, in landscape, media, from the bottom up.
 fn cards(state: &State, p: &mut Painter<'_>, layout: &Layout, top: f32) {
     let theme = p.res.theme.clone();
     let (x, width) = layout.column;
     let shown = state.media_shown.pos.clamp(0.0, 1.0);
-    let media = state.shown_media().filter(|_| shown > 0.0);
+    let media = state
+        .shown_media()
+        .filter(|_| shown > 0.0 && !layout.portrait);
     let needed = cards_height(state) + state.notices.rows.pos * notices::ROW;
     let mut y = if layout.portrait {
         let free = state.favorites_place().0 - top - needed;
-        if free < -4.0 && media.is_none() {
+        if free < -4.0 {
             return;
         }
         top + (free / 2.0).clamp(0.0, 36.0)
@@ -623,6 +652,135 @@ fn file_name(path: &std::path::Path) -> String {
         .into_owned()
 }
 
+/// The cover with its centre at this place, or a note.
+fn cover(media: &Media, p: &mut Painter<'_>, x: f32, y: f32, size: f32) {
+    let text = p.res.theme.text;
+    let art = media.art.clone().map(Source::Cover);
+    if !art.is_some_and(|art| p.picture(&art, x, y, size, 1.0)) {
+        let half = size / 2.0;
+        let plate = text.fade(0.14);
+        p.fill(x - half, y - half, size, size, size * 0.18, plate);
+        // As large as 32 in the small cover.
+        let note = (size * 0.42).round();
+        p.symbol(Symbol::Note, x, y, note, text.fade(0.8));
+    }
+}
+
+/// What can be pressed, from left to right, with the size of the symbol.
+fn media_buttons(media: &Media) -> Vec<(Symbol, MediaCommand, f32)> {
+    let play = if media.playing {
+        Symbol::Pause
+    } else {
+        Symbol::Play
+    };
+    let mut buttons = vec![(play, MediaCommand::PlayPause, 28.0)];
+    if media.can_previous {
+        buttons.insert(0, (Symbol::Previous, MediaCommand::Previous, 24.0));
+    }
+    if media.can_next {
+        buttons.push((Symbol::Next, MediaCommand::Next, 24.0));
+    }
+    buttons
+}
+
+fn media_button(
+    state: &State,
+    p: &mut Painter<'_>,
+    x: f32,
+    y: f32,
+    symbol: Symbol,
+    command: MediaCommand,
+    size: f32,
+) {
+    let text = p.res.theme.text;
+    let base = if command == MediaCommand::PlayPause {
+        0.16
+    } else {
+        0.0
+    };
+    let target = Target::Media(command);
+    let glow = base + state.glow(Host::Home, &target);
+    p.fill(x - 26.0, y - 26.0, 52.0, 52.0, 26.0, text.fade(glow));
+    p.symbol(symbol, x, y, size, text);
+    p.hit(x - 26.0, y - 30.0, 52.0, 60.0, target);
+}
+
+/// The card about media in portrait: in the room between the digits of the clock and the end of the rows, and exactly
+/// as high as the digits. The lines below them stay free.
+fn media_beside(
+    state: &State,
+    p: &mut Painter<'_>,
+    clock_end: f32,
+    end: f32,
+    top: f32,
+    digits: f32,
+) {
+    /// Title, artist and buttons with the gaps above them.
+    const BELOW: f32 = 138.0;
+    let shown = state.media_shown.pos.clamp(0.0, 1.0);
+    let Some(media) = state.shown_media().filter(|_| shown > 0.0) else {
+        return;
+    };
+    let theme = p.res.theme.clone();
+    let start = clock_end + 36.0;
+    let width = (end - start).min(320.0);
+    let height = digits * (DIGITS - 0.15);
+    let center = (start + end) / 2.0;
+    let left = center - width / 2.0;
+    let bottom = top + height;
+
+    let (alpha, shift) = (p.alpha, p.shift.1);
+    p.alpha *= smooth(shown * 1.6 - 0.6);
+    p.shift.1 += 14.0 * (1.0 - shown);
+
+    let target = Target::OpenPlayer;
+    let glow = theme.text.fade(state.glow(Host::Home, &target));
+    let place = [
+        left - ROW_PAD,
+        top - ROW_PAD,
+        width + 2.0 * ROW_PAD,
+        height + 2.0 * ROW_PAD,
+    ];
+    p.fill(place[0], place[1], place[2], place[3], 32.0, glow);
+    p.hit(place[0], place[1], place[2], place[3], target);
+
+    let art = (height - BELOW).min(width);
+    if art >= 48.0 {
+        cover(media, p, center, bottom - BELOW - art / 2.0, art);
+    }
+    // One line is in the middle of the place for two.
+    let (title_y, artist_y) = if media.artist.is_empty() {
+        (bottom - 95.0, None)
+    } else {
+        (bottom - 108.0, Some(bottom - 81.0))
+    };
+    let title = style(20.0, 600, theme.text);
+    p.text(
+        &media.title,
+        center,
+        title_y,
+        title,
+        Align::Center,
+        Some(width),
+    );
+    if let Some(y) = artist_y {
+        let artist = style(16.0, 400, theme.text.fade(0.75));
+        p.text(&media.artist, center, y, artist, Align::Center, Some(width));
+    }
+
+    // Playing and pausing stays in the middle, whichever of the others there are.
+    for (symbol, command, size) in media_buttons(media) {
+        let aside = match command {
+            MediaCommand::Previous => -72.0,
+            MediaCommand::Next => 72.0,
+            _ => 0.0,
+        };
+        media_button(state, p, center + aside, bottom - 26.0, symbol, command, size);
+    }
+    (p.alpha, p.shift.1) = (alpha, shift);
+}
+
+/// The card about media in landscape.
 fn media_card(state: &State, media: &Media, p: &mut Painter<'_>, x: f32, y: f32, width: f32) {
     const ART: f32 = 76.0;
     let theme = p.res.theme.clone();
@@ -644,59 +802,11 @@ fn media_card(state: &State, media: &Media, p: &mut Painter<'_>, x: f32, y: f32,
         Target::OpenPlayer,
     );
 
-    let art = media.art.clone().map(Source::Cover);
-    if !art.is_some_and(|art| p.picture(&art, x + ART / 2.0, middle, ART, 1.0)) {
-        p.fill(
-            x,
-            middle - ART / 2.0,
-            ART,
-            ART,
-            ART * 0.18,
-            theme.text.fade(0.14),
-        );
-        p.symbol(
-            Symbol::Note,
-            x + ART / 2.0,
-            middle,
-            32.0,
-            theme.text.fade(0.8),
-        );
-    }
+    cover(media, p, x + ART / 2.0, middle, ART);
 
-    let play = if media.playing {
-        Symbol::Pause
-    } else {
-        Symbol::Play
-    };
     let mut right = x + width;
-    for (symbol, command, size, usable) in [
-        (Symbol::Next, MediaCommand::Next, 24.0, media.can_next),
-        (play, MediaCommand::PlayPause, 28.0, true),
-        (
-            Symbol::Previous,
-            MediaCommand::Previous,
-            24.0,
-            media.can_previous,
-        ),
-    ] {
-        if !usable {
-            continue;
-        }
-        let target = Target::Media(command);
-        let center = right - 26.0;
-        let is_main = command == MediaCommand::PlayPause;
-        let base = if is_main { 0.16 } else { 0.0 };
-        let glow = base + state.glow(Host::Home, &target);
-        p.fill(
-            center - 26.0,
-            middle - 26.0,
-            52.0,
-            52.0,
-            26.0,
-            theme.text.fade(glow),
-        );
-        p.symbol(symbol, center, middle, size, theme.text);
-        p.hit(center - 26.0, middle - 30.0, 52.0, 60.0, target);
+    for (symbol, command, size) in media_buttons(media).into_iter().rev() {
+        media_button(state, p, right - 26.0, middle, symbol, command, size);
         right -= 56.0;
     }
     let left = x + ART + 18.0;

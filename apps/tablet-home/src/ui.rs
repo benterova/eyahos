@@ -658,6 +658,13 @@ impl State {
         if layout.portrait && layout.strip.end() + 16.0 <= y - RECENTS_HEIGHT / 2.0 {
             return (if layout.left { x } else { self.size.0 - x }, y);
         }
+        if layout.portrait {
+            // The alphabet needs the corner. Beside the digits is what plays, so the button goes to the end of the
+            // lines below them.
+            let (left, width) = layout.column;
+            let (top, digits) = view::clock_place(self);
+            return (left + width - half, top + digits * view::DIGITS + 32.0);
+        }
         // In landscape the alphabet needs the whole height. Beside the minutes there is always room, because what is
         // relevant now comes below the clock.
         let (left, width) = layout.column;
@@ -3011,6 +3018,8 @@ mod tests {
             (800.0, 1280.0),
             (1280.0, 800.0),
             (1280.0, 700.0),
+            // The alphabet needs the corner.
+            (600.0, 920.0),
         ] {
             // A bit for everything that the home view may show.
             for bits in 0..64 {
@@ -3070,7 +3079,102 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 5 * 64);
+        assert_eq!(seen, 6 * 64);
+    }
+
+    #[test]
+    fn media_is_beside_the_clock_in_portrait() {
+        let mut res = resources();
+        let long = "A title that is much too long for the card on the home view".to_owned();
+        let media = |both: bool| Media {
+            title: long.clone(),
+            artist: if both { long.clone() } else { String::new() },
+            can_next: both,
+            can_previous: both,
+            ..Media::default()
+        };
+        let is_media = |hit: &&Hit| matches!(hit.target, Target::OpenPlayer | Target::Media(_));
+        for size in [PORTRAIT, (800.0, 1280.0), (960.0, 1500.0), (600.0, 920.0)] {
+            for left in [false, true] {
+                for favorites in [1, 7, 16] {
+                    let mut state = full_state(size, favorites);
+                    state.config.left_handed = left;
+                    state.set_apps(state.all.clone());
+                    settle(&mut state);
+                    let before = view::home(&mut state, &mut res).len();
+                    let place = |state: &State| (state.favorites_place(), state.recents_place());
+                    let places = place(&state);
+                    assert!(!state.hits[0].iter().any(|hit| is_media(&hit)));
+
+                    state.set_media(Some(media(true)));
+                    settle(&mut state);
+                    view::home(&mut state, &mut res);
+                    // Nothing makes way for it.
+                    assert_eq!(places, place(&state));
+                    let hits: Vec<_> = state.hits[0].iter().filter(is_media).collect();
+                    assert_eq!(hits.len(), 4);
+                    let layout = state.layout();
+                    let (top, digits) = view::clock_place(&state);
+                    for hit in hits {
+                        assert!(hit.x > layout.column.0 + digits * 1.4, "{size:?}");
+                        assert!(hit.x + hit.w <= layout.rows.1 + 12.0, "{size:?}");
+                        assert!(hit.y >= 20.0 && hit.y + hit.h < top + digits * view::DIGITS);
+                        for other in state.hits[0].iter().filter(|hit| !is_media(hit)) {
+                            assert!(!overlap(hit, other), "{:?} {size:?}", other.target);
+                        }
+                    }
+
+                    // The main button does not move when the others are missing.
+                    let main = |state: &State| {
+                        let target = Target::Media(MediaCommand::PlayPause);
+                        let mut hits = state.hits[0].iter();
+                        hits.find(|hit| hit.target == target).map(|hit| (hit.x, hit.y))
+                    };
+                    let at = main(&state);
+                    state.set_media(Some(media(false)));
+                    view::home(&mut state, &mut res);
+                    assert_eq!(state.hits[0].iter().filter(is_media).count(), 2);
+                    assert_eq!(at, main(&state));
+
+                    // Gone without a trace, by itself and by the setting.
+                    state.config.show_media = false;
+                    settle(&mut state);
+                    assert_eq!(view::home(&mut state, &mut res).len(), before);
+                    state.config.show_media = true;
+                    settle(&mut state);
+                    assert!(view::home(&mut state, &mut res).len() > before);
+                    state.set_media(None);
+                    settle(&mut state);
+                    assert_eq!(view::home(&mut state, &mut res).len(), before);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn turning_the_tablet_moves_the_card_about_media_at_once() {
+        let mut res = resources();
+        let mut state = full_state(PORTRAIT, 7);
+        state.set_media(Some(Media {
+            title: "Title".into(),
+            ..Media::default()
+        }));
+        settle(&mut state);
+        let mut place = |size: (f32, f32)| {
+            state.resize(Host::Home, size);
+            view::home(&mut state, &mut res);
+            let hits = state.hits[0].iter();
+            let cards: Vec<_> = hits.filter(|hit| hit.target == Target::OpenPlayer).collect();
+            // One, and at full strength.
+            assert_eq!(cards.len(), 1);
+            assert!(state.media_shown.resting() && state.media_shown.pos > 0.99);
+            (cards[0].x, cards[0].y)
+        };
+        let first = place(PORTRAIT);
+        let second = place(LANDSCAPE);
+        assert!(second.0 < 100.0 && second.1 > 500.0, "{second:?}");
+        assert!(first.0 > 300.0 && first.1 < 100.0, "{first:?}");
+        assert_eq!(place(PORTRAIT), first);
     }
 
     #[test]

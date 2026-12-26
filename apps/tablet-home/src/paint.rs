@@ -150,6 +150,16 @@ impl Resources {
         None
     }
 
+    /// The cover that is loaded, if this is one, too. There is never more than one, and none after one that failed.
+    fn cover_before(&self, source: &Source) -> Option<Rc<Image>> {
+        let is_cover = |source: &Source| matches!(source, Source::Cover(_));
+        if !is_cover(source) {
+            return None;
+        }
+        let mut covers = self.icons.iter().filter(|((source, _), _)| is_cover(source));
+        covers.find_map(|(_, image)| image.clone())
+    }
+
     fn symbol(&mut self, symbol: Symbol, size: u32) -> Rc<Mask> {
         self.symbols
             .entry((symbol, size))
@@ -362,7 +372,10 @@ impl<'a> Painter<'a> {
 
     pub fn picture(&mut self, source: &Source, x: f32, y: f32, size: f32, zoom: f32) -> bool {
         let pixels = self.px(size);
-        let Some(image) = self.res.image(source, pixels as u32) else {
+        let loaded = self.res.image(source, pixels as u32);
+        // Until a cover is loaded, the one before stays: the same one in another size after the tablet was turned, or
+        // that of the last title.
+        let Some(image) = loaded.or_else(|| self.res.cover_before(source)) else {
             return false;
         };
         let opacity = (self.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -375,7 +388,7 @@ impl<'a> Painter<'a> {
         let bounds = Rect::new(left, top, zoomed, zoomed);
         self.push(
             bounds,
-            if zoomed == pixels {
+            if image.w == zoomed {
                 Shape::Image { image, opacity }
             } else {
                 Shape::Scaled { image, opacity }
