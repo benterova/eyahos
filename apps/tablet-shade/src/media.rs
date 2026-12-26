@@ -72,6 +72,15 @@ pub enum Seek {
     By(i64),
 }
 
+/// Whether the user likes a track. Only some players say, on an interface of their own (`mpris.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Liked {
+    /// The player does not know yet.
+    Unknown,
+    No,
+    Yes,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Media {
     /// Bus name of the player.
@@ -97,6 +106,10 @@ pub struct Media {
     /// When the user last pressed play or pause, and moved the position.
     pub toggled: Option<Instant>,
     pub sought: Option<Instant>,
+    /// What the player said about a track, which may not be this one yet.
+    pub(crate) like: Option<(OwnedObjectPath, Liked)>,
+    /// When the user last tapped the heart.
+    pub(crate) like_tapped: Option<Instant>,
     /// Grows with every start of a player: the highest number is the one used last.
     pub used: u64,
 }
@@ -153,6 +166,18 @@ fn track(metadata: &Properties) -> Option<OwnedObjectPath> {
     path.filter(|path: &OwnedObjectPath| !path.as_str().ends_with("/NoTrack"))
 }
 
+/// The track and its state. `None` if this player cannot like it.
+fn like(value: &OwnedVariant) -> Option<(OwnedObjectPath, Liked)> {
+    let (track, liked) = <(OwnedObjectPath, String)>::try_from(value.try_clone().ok()?).ok()?;
+    let liked = match liked.as_str() {
+        "yes" => Liked::Yes,
+        "no" => Liked::No,
+        "unknown" => Liked::Unknown,
+        _ => return None,
+    };
+    Some((track, liked))
+}
+
 impl Media {
     /// What may name the application, the surest first.
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -188,6 +213,20 @@ impl Media {
         if let Some(rate) = properties.get("Rate") {
             self.clock
                 .set_rate(rate.downcast_ref::<f64>().unwrap_or(1.0), now);
+        }
+        if let Some(liked) = properties.get("Liked") {
+            let like = like(liked);
+            // Also a signal may be the answer to the tap before the last one. Soon after, the player is asked anyway.
+            let waits = self
+                .like_tapped
+                .is_some_and(|at| now.duration_since(at) < ECHO);
+            let track = |like: &Option<(OwnedObjectPath, Liked)>| {
+                like.as_ref().map(|(track, _)| track.clone())
+            };
+            if !waits || track(&like) != track(&self.like) {
+                self.like = like;
+                self.like_tapped = None;
+            }
         }
         let metadata = properties.get("Metadata");
         let metadata =
@@ -288,6 +327,31 @@ impl Media {
         self.playing = !self.playing;
         self.clock.run(self.playing, now);
         self.toggled = Some(now);
+    }
+
+    /// Whether the user likes this track. `None` if the player has nothing to say about that.
+    pub fn liked(&self) -> Option<Liked> {
+        let (track, liked) = self.like.as_ref()?;
+        // Right after a change of the track the player speaks about the one before.
+        Some(if self.track.as_ref() == Some(track) {
+            *liked
+        } else {
+            Liked::Unknown
+        })
+    }
+
+    /// Turns the heart around, before the player says that it did. Returns what to tell it.
+    pub fn like(&mut self, now: Instant) -> Option<(OwnedObjectPath, bool)> {
+        let like = match self.liked()? {
+            Liked::Unknown => return None,
+            Liked::No => true,
+            Liked::Yes => false,
+        };
+        let track = self.track.clone()?;
+        let liked = if like { Liked::Yes } else { Liked::No };
+        self.like = Some((track.clone(), liked));
+        self.like_tapped = Some(now);
+        Some((track, like))
     }
 
     /// Moves the position at once. Returns what to tell the player.
@@ -644,6 +708,55 @@ mod tests {
         media.apply(&properties([("Metadata", none)]), Source::Signal, at(5000));
         assert!(!media.can_seek(), "the length is gone");
         assert!(matches!(media.seek(1, at(5000)), Seek::By(_)));
+    }
+
+    #[test]
+    fn the_heart_belongs_to_one_track() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let path = |id: u32| ObjectPath::try_from(format!("/track/{id}")).unwrap();
+        let on = |id: u32| {
+            let map = HashMap::from([("mpris:trackid", Variant::from(path(id)))]);
+            properties([("Metadata", value(map))])
+        };
+        let liked = |id: u32, state: &str| {
+            properties([("Liked", value((path(id), state.to_owned())))])
+        };
+        let mut media = Media::default();
+        media.apply(&on(1), Source::Answer, at(0));
+        assert_eq!(media.liked(), None, "a player without likes");
+        assert_eq!(media.like(at(0)), None);
+        media.apply(&liked(1, "unknown"), Source::Signal, at(10));
+        assert_eq!(media.liked(), Some(Liked::Unknown));
+        assert_eq!(media.like(at(10)), None, "nothing to turn around");
+        media.apply(&liked(1, "no"), Source::Signal, at(20));
+        assert_eq!(media.liked(), Some(Liked::No));
+
+        // Two quick taps: the signal about the first one does not take the second back.
+        assert!(media.like(at(100)).unwrap().1);
+        let (track, like) = media.like(at(200)).unwrap();
+        assert_eq!((track.as_str(), like), ("/track/1", false));
+        media.apply(&liked(1, "yes"), Source::Signal, at(210));
+        assert_eq!(media.liked(), Some(Liked::No));
+        // The answer to the question after a tap counts.
+        media.apply(&liked(1, "yes"), Source::Answer, at(1400));
+        assert_eq!(media.liked(), Some(Liked::Yes));
+
+        // Another track, in either order of the two signals.
+        media.like(at(2000));
+        media.apply(&on(2), Source::Signal, at(2010));
+        assert_eq!(media.liked(), Some(Liked::Unknown));
+        assert_eq!(media.like(at(2010)), None);
+        media.apply(&liked(2, "yes"), Source::Signal, at(2020));
+        assert_eq!(media.liked(), Some(Liked::Yes));
+        media.apply(&liked(3, "no"), Source::Signal, at(2030));
+        assert_eq!(media.liked(), Some(Liked::Unknown));
+        media.apply(&on(3), Source::Signal, at(2040));
+        assert_eq!(media.liked(), Some(Liked::No));
+        media.apply(&liked(3, "unsupported"), Source::Signal, at(2050));
+        assert_eq!(media.liked(), None);
+        media.apply(&properties([("Liked", value("yes"))]), Source::Signal, at(2060));
+        assert_eq!(media.liked(), None, "nonsense");
     }
 
     #[test]

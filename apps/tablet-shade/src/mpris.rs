@@ -17,7 +17,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zbus::fdo::DBusProxy;
 use zbus::message::Type;
 use zbus::names::BusName;
-use zbus::{Connection, DynamicType, MatchRule, MessageStream};
+use zbus::{Connection, DynamicType, MatchRule, MessageStream, OwnedObjectPath};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 /// Repeats what the other players say.
@@ -25,6 +25,9 @@ const PROXY: &str = "org.mpris.MediaPlayer2.playerctld";
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+/// Has the property `Liked`, a track and `yes`, `no`, `unknown` or `unsupported`, and the method `SetLiked`. MPRIS has
+/// nothing like it, so this is our own, and our Spotifast offers it.
+const LIKE: &str = "io.github.cosmic_ext.MediaLike1";
 /// Players are other programs, and some of them hang.
 const ANSWER: Duration = Duration::from_secs(2);
 /// When a player is asked whether it did what it was told. Longer than the time for which taps count more than answers.
@@ -146,7 +149,9 @@ async fn follow(output: &mut mpsc::Sender<Event>) -> zbus::Result<()> {
                 let Some(player) = players.iter_mut().find(|player| player.owner == sender) else { continue };
                 type Body = (String, Properties, Vec<String>);
                 let Ok((interface, mut changed, missing)) = message.body().deserialize::<Body>() else { continue };
-                if interface != PLAYER {
+                if interface == LIKE {
+                    changed.retain(|name, _| name == "Liked");
+                } else if interface != PLAYER {
                     continue;
                 }
                 // The position must not be sent, and a player that does it all the time must not keep the shade awake.
@@ -238,7 +243,12 @@ async fn read(
     };
     // What plays comes last, so that it is as new as possible.
     let root = all(ROOT).await.unwrap_or_default();
-    let player = all(PLAYER).await?;
+    // Nearly every player says at once that it does not know this. One that says nothing is not lost for it.
+    let like = tokio::time::timeout(ANSWER / 4, all(LIKE)).await;
+    let mut player = all(PLAYER).await?;
+    if let Some(liked) = like.ok().flatten().and_then(|mut like| like.remove("Liked")) {
+        player.insert("Liked".into(), liked);
+    }
     let text = |key: &str| {
         root.get(key)
             .and_then(|value| value.downcast_ref::<&str>().ok())
@@ -264,6 +274,8 @@ pub enum Command {
     Next,
     Previous,
     Seek(Seek),
+    /// Like this track or not. A state and not a change, so that nothing goes wrong if the track changes meanwhile.
+    Like(OwnedObjectPath, bool),
     /// Show the window of the player.
     Raise,
 }
@@ -284,6 +296,7 @@ pub async fn control(
             call(&bus, owner, PLAYER, "SetPosition", &(track, position)).await
         }
         Command::Seek(Seek::By(distance)) => call(&bus, owner, PLAYER, "Seek", distance).await,
+        Command::Like(track, like) => call(&bus, owner, LIKE, "SetLiked", &(track, like)).await,
         Command::Raise => call(&bus, owner, ROOT, "Raise", &()).await,
     };
     if let Err(err) = result {

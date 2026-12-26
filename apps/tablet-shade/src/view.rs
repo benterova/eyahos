@@ -5,7 +5,7 @@ use crate::deck::Message as Deck;
 use crate::dismiss::dismiss;
 use crate::fl;
 use crate::gesture::gesture;
-use crate::media::{Media, time};
+use crate::media::{Liked, Media, time};
 use crate::notifications::{Listed, default_action};
 use crate::slide::{self, Name, slide};
 use cosmic::cosmic_theme::Component;
@@ -397,6 +397,28 @@ fn media_button<'a>(
         .on_press_maybe(message.map(Message::Media));
     let button = gesture(button);
     if enabled { button.shrinks() } else { button }.into()
+}
+
+/// The heart below the cover, far from the other buttons. Its place stays free while the player does not know yet.
+fn heart<'a>(liked: Liked) -> Element<'a, Message> {
+    let svg: &'static [u8] = match liked {
+        Liked::Unknown => {
+            return widget::space::horizontal()
+                .width(COVER)
+                .height(PROGRESS_HEIGHT)
+                .into();
+        }
+        Liked::No => include_bytes!("../data/icons/heart.svg"),
+        Liked::Yes => include_bytes!("../data/icons/heart-filled.svg"),
+    };
+    let icon = icon::icon(icon::from_svg_bytes(svg).symbolic(true)).size(24);
+    let button = button::custom(container(icon).center(Length::Fill))
+        .class(bare())
+        .padding(0)
+        .width(COVER)
+        .height(PROGRESS_HEIGHT)
+        .on_press(Message::Media(Deck::Like));
+    gesture(button).shrinks().into()
 }
 
 impl Shade {
@@ -860,13 +882,16 @@ impl Shade {
                 .width(Length::Fill)
                 .into()
         };
+        let heart = media.liked().map(heart);
+        let left = if heart.is_some() { GAP } else { 16.0 };
         Some(
-            row::with_capacity(3)
+            row::with_capacity(4)
+                .push_maybe(heart)
                 .push(time(position, Alignment::Start))
                 .push(bar)
                 .push(time(length, Alignment::End))
                 .spacing(8)
-                .padding([0.0, 16.0, 4.0, 16.0])
+                .padding([0.0, 16.0, 4.0, left])
                 .align_y(Alignment::Center)
                 .into(),
         )

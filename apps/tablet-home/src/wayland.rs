@@ -691,6 +691,7 @@ impl App {
                     );
                 }
                 Effect::Media(command) => _ = self.requests.send(Request::Media(command)),
+                Effect::Like(track, like) => _ = self.requests.send(Request::Like(track, like)),
                 Effect::Recents => _ = self.requests.send(Request::Recents),
                 Effect::Dismiss(ids) => _ = self.requests.send(Request::Dismiss(ids)),
                 Effect::Activate(window) => self.act_on_window(window, false),

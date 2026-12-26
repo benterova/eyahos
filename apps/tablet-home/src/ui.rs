@@ -17,7 +17,7 @@ use crate::order;
 use crate::paint::{Resources, Theme};
 use crate::player;
 use crate::scrub::Strip;
-use crate::services::{Battery, Command, Media, MediaCommand, Notice};
+use crate::services::{Battery, Command, Liked, Media, MediaCommand, Notice};
 use crate::tasks::{self, Area, Tasks, Window};
 use crate::view;
 use std::collections::HashMap;
@@ -30,6 +30,8 @@ const LONG_PRESS: Duration = Duration::from_millis(420);
 const SLOP: f32 = 9.0;
 /// The same for a button that does nothing but take taps. A stretched thumb rolls.
 const BUTTON_SLOP: f32 = 24.0;
+/// For this long after a tap on the heart, the tap counts more than what the player says.
+const LIKE_ECHO: Duration = Duration::from_millis(1000);
 /// Space around the middle of a finger that it covers.
 const FINGER: f32 = 26.0;
 /// How far a row is pulled aside until its menu is fully open.
@@ -76,6 +78,8 @@ pub enum Target {
     Cell(usize),
     Alphabet,
     Media(MediaCommand),
+    /// The heart on the card about media.
+    Like,
     OpenPlayer,
     /// A button in the row of a favourite that plays something.
     RowMedia,
@@ -105,6 +109,7 @@ pub enum Target {
     SheetHeader,
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub struct Hit {
     pub x: f32,
     pub y: f32,
@@ -268,6 +273,8 @@ pub enum Effect {
     },
     Run(Vec<String>),
     Media(MediaCommand),
+    /// Like this track, or not any more.
+    Like(zbus::OwnedObjectPath, bool),
     /// Open the overview of the compositor.
     Recents,
     /// Return to an open window.
@@ -355,6 +362,8 @@ pub struct State {
     /// How much of its place the card with what plays has, and what it shows while it goes.
     pub media_shown: Spring,
     last_media: Option<Media>,
+    /// When the user last tapped the heart.
+    liked_at: Option<Instant>,
     pub hover: Option<(Host, Target)>,
     pub launching: Option<Launching>,
     /// What was started a moment ago and has no window yet.
@@ -465,6 +474,7 @@ impl State {
             feedback: Vec::new(),
             media_shown: Spring::new(0.0, 24.0, 1.0),
             last_media: None,
+            liked_at: None,
             hover: None,
             launching: None,
             starting: Vec::new(),
@@ -607,7 +617,15 @@ impl State {
         self.find_player();
     }
 
-    pub fn set_media(&mut self, media: Option<Media>) {
+    pub fn set_media(&mut self, mut media: Option<Media>) {
+        // The player may speak about the time before the tap. It is asked again when it had time to do it.
+        if let (Some(new), Some(old), Some(at)) = (&mut media, &self.media, self.liked_at)
+            && self.now.duration_since(at) < LIKE_ECHO
+            && new.liked.is_some()
+            && (&new.player, &new.track) == (&old.player, &old.track)
+        {
+            new.liked = old.liked;
+        }
         let active = self.tasks.active();
         self.source
             .update(media.as_ref(), &self.all, &self.tasks.all, active);
@@ -616,6 +634,21 @@ impl State {
         }
         self.media = media;
         self.find_player();
+    }
+
+    /// Turns the heart around. The player is told what the user saw, and which track it was about.
+    fn like(&mut self) {
+        let Some(media) = &mut self.media else { return };
+        let like = match media.liked {
+            Some(Liked::No) => true,
+            Some(Liked::Yes) => false,
+            Some(Liked::Unknown) | None => return,
+        };
+        if let Some(track) = media.track.clone() {
+            media.liked = Some(if like { Liked::Yes } else { Liked::No });
+            self.liked_at = Some(self.now);
+            self.effects.push(Effect::Like(track, like));
+        }
     }
 
     fn find_player(&mut self) {
@@ -2181,6 +2214,7 @@ impl State {
             }
             Some(Target::Alphabet | Target::MenuBody | Target::SheetHeader | Target::Grip(_)) => {}
             Some(Target::Media(command)) => self.effects.push(Effect::Media(command)),
+            Some(Target::Like) => self.like(),
             Some(Target::RowMedia) => self.effects.push(Effect::Media(MediaCommand::PlayPause)),
             Some(Target::OpenPlayer) => self.open_player(),
             Some(Target::Notifications) => self.open_panel(),
@@ -3149,6 +3183,102 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn song(track: &str, liked: Option<Liked>) -> Media {
+        Media {
+            player: "org.mpris.MediaPlayer2.test".into(),
+            title: "A title".into(),
+            artist: "Someone".into(),
+            playing: true,
+            can_next: true,
+            can_previous: true,
+            track: Some(zbus::OwnedObjectPath::try_from(track).unwrap()),
+            liked,
+            ..Media::default()
+        }
+    }
+
+    #[test]
+    fn the_heart_keeps_its_distance_and_nothing_moves_for_it() {
+        let mut res = resources();
+        let sizes = [LANDSCAPE, PORTRAIT, (1280.0, 720.0), (960.0, 1500.0), (600.0, 920.0)];
+        for size in sizes {
+            for left in [false, true] {
+                let mut state = full_state(size, 7);
+                state.config.left_handed = left;
+                state.set_apps(state.all.clone());
+                let mut hits = |liked: Option<Liked>| {
+                    state.set_media(Some(song("/a", liked)));
+                    settle(&mut state);
+                    view::home(&mut state, &mut res);
+                    let all = state.hits[0].iter();
+                    let (hearts, others): (Vec<_>, Vec<_>) =
+                        all.cloned().partition(|hit| hit.target == Target::Like);
+                    let places: Vec<_> = others.iter().map(|hit| (hit.x, hit.y)).collect();
+                    (hearts, others, places)
+                };
+                let (none, _, before) = hits(None);
+                let (unknown, _, _) = hits(Some(Liked::Unknown));
+                assert!(none.is_empty() && unknown.is_empty());
+                let (hearts, others, after) = hits(Some(Liked::Yes));
+                assert_eq!(before, after, "{size:?}");
+                let [heart] = &hearts[..] else {
+                    assert!(size.0 < 700.0, "there is room for it: {size:?}");
+                    continue;
+                };
+                assert!(heart.w >= 48.0 && heart.h >= 48.0);
+                assert!(heart.x >= EDGE_ZONE && heart.x + heart.w <= size.0 - EDGE_ZONE);
+                for other in others {
+                    // Around the buttons is what opens the player.
+                    let near = Hit {
+                        x: heart.x - 16.0,
+                        w: heart.w + 32.0,
+                        ..heart.clone()
+                    };
+                    assert!(
+                        other.target == Target::OpenPlayer || !overlap(&near, &other),
+                        "{:?} {size:?}",
+                        other.target
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tap_on_the_heart_counts_until_the_player_had_time() {
+        let mut state = full_state(LANDSCAPE, 1);
+        let liked = |state: &State| state.media.as_ref().and_then(|media| media.liked);
+        let tap = |state: &mut State| {
+            state.effects.clear();
+            state.tap(Host::Home, Some(Target::Like), (0.0, 0.0));
+            let mut sent = state.effects.iter();
+            sent.find_map(|effect| match effect {
+                Effect::Like(track, like) => Some((track.as_str().to_owned(), *like)),
+                _ => None,
+            })
+        };
+        for liked in [None, Some(Liked::Unknown)] {
+            state.set_media(Some(song("/a", liked)));
+            assert_eq!(tap(&mut state), None);
+        }
+        state.set_media(Some(song("/a", Some(Liked::No))));
+        assert_eq!(tap(&mut state), Some(("/a".into(), true)));
+        assert_eq!(liked(&state), Some(Liked::Yes));
+        // Something else of the player changed before it heard of the tap.
+        state.set_media(Some(song("/a", Some(Liked::No))));
+        assert_eq!(liked(&state), Some(Liked::Yes));
+        // It refused, which shows when it is asked.
+        state.now += Duration::from_millis(1200);
+        state.set_media(Some(song("/a", Some(Liked::No))));
+        assert_eq!(liked(&state), Some(Liked::No));
+        // Another track is another matter.
+        assert_eq!(tap(&mut state), Some(("/a".into(), true)));
+        state.set_media(Some(song("/b", Some(Liked::No))));
+        assert_eq!(liked(&state), Some(Liked::No));
+        state.set_media(None);
+        assert_eq!(tap(&mut state), None);
     }
 
     #[test]

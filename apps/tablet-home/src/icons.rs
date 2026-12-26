@@ -196,6 +196,8 @@ symbols! {
     Edit = "edit",
     Grip = "grip",
     Hand = "hand",
+    Heart = "heart",
+    HeartFilled = "heart-filled",
     Hide = "hide",
     Minus = "minus",
     NewWindow = "new-window",

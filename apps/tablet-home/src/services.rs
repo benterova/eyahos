@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -19,7 +19,7 @@ use zbus::fdo::{DBusProxy, MonitoringProxy, PropertiesProxy, RequestNameFlags, R
 use zbus::message::Type;
 use zbus::names::{BusName, InterfaceName};
 use zbus::{Connection, MatchRule, MessageStream};
-use zbus::{OwnedVariant, Variant};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -41,6 +41,15 @@ impl Command {
     }
 }
 
+/// Whether the user likes a track. Only some players say, on an interface of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Liked {
+    /// The player does not know yet.
+    Unknown,
+    No,
+    Yes,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Media {
     /// Bus name of the player.
@@ -57,6 +66,9 @@ pub struct Media {
     pub playing: bool,
     pub can_next: bool,
     pub can_previous: bool,
+    pub track: Option<OwnedObjectPath>,
+    /// About this track. `None` if the player has nothing to say about that.
+    pub liked: Option<Liked>,
 }
 
 impl Media {
@@ -127,6 +139,8 @@ pub enum Request {
         token: Option<String>,
     },
     Media(MediaCommand),
+    /// Like this track of the player on the card, or not any more.
+    Like(OwnedObjectPath, bool),
     /// Open the overview of recent applications.
     Recents,
     /// Dismiss notifications.
@@ -186,7 +200,7 @@ async fn run(
             tracing::warn!("{what}: {err}");
         }
     };
-    let (media_commands, media_queue) = unbounded_channel();
+    let (media_commands, media_queue) = unbounded_channel::<MediaRequest>();
     tokio::join!(
         async {
             if let Some(session) = &session {
@@ -259,7 +273,7 @@ async fn become_the_instance(
 async fn requests(
     session: Option<&Connection>,
     mut queue: UnboundedReceiver<Request>,
-    media: UnboundedSender<MediaCommand>,
+    media: UnboundedSender<MediaRequest>,
 ) {
     while let Some(request) = queue.recv().await {
         let environment = |token: Option<String>| {
@@ -300,7 +314,8 @@ async fn requests(
                 process.args(arguments).envs(environment(token));
                 tokio::spawn(cosmic_launch::process::spawn(process));
             }
-            Request::Media(command) => _ = media.send(command),
+            Request::Media(command) => _ = media.send(MediaRequest::Command(command)),
+            Request::Like(track, like) => _ = media.send(MediaRequest::Like(track, like)),
             Request::Recents => {
                 if let Some(session) = session.cloned() {
                     tokio::spawn(show_recents(session));
@@ -344,12 +359,25 @@ const PLAYER_PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PLAYER_PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+/// Has the property `Liked`, a track and `yes`, `no`, `unknown` or `unsupported`, and the method `SetLiked`. MPRIS has
+/// nothing like it, so this is our own, and our Spotifast offers it.
+const LIKE: &str = "io.github.cosmic_ext.MediaLike1";
+/// When a player is asked whether it did what the heart says. The home screen shows the tap, whatever the player says,
+/// for less than this.
+const CHECK: Duration = Duration::from_millis(1200);
+
+enum MediaRequest {
+    Command(MediaCommand),
+    Like(OwnedObjectPath, bool),
+    /// Tell the home screen again how it is with this player, also if that is no news.
+    Check(String),
+}
 
 /// Follows the media players on the bus and reports the one that matters.
 async fn media(
     session: &Connection,
     events: &channel::Sender<Event>,
-    mut commands: UnboundedReceiver<MediaCommand>,
+    mut commands: UnboundedReceiver<MediaRequest>,
 ) -> zbus::Result<()> {
     let dbus = DBusProxy::new(session).await?;
     let rule = MatchRule::builder()
@@ -372,6 +400,8 @@ async fn media(
         }
     }
     let mut shown = None;
+    let mut again = false;
+    let (check, mut checks) = unbounded_channel();
     loop {
         // What plays wins, and among those the latest.
         let current = players
@@ -381,7 +411,7 @@ async fn media(
             .or_else(|| players.last())
             .map(|(_, player)| player.clone())
             .filter(|player| !player.title.is_empty());
-        if current != shown {
+        if current != shown || std::mem::take(&mut again) {
             shown.clone_from(&current);
             _ = events.send(Event::Media(current));
         }
@@ -415,13 +445,25 @@ async fn media(
                     None => {}
                 }
             }
-            Some(command) = commands.recv() => {
+            Some(MediaRequest::Check(name)) = checks.recv() => {
+                let Some(at) = players.iter().position(|(_, player)| player.player == name) else { continue };
+                if let Some(player) = read_player(session, &name, Some(&players[at].1)).await {
+                    players[at].1 = player;
+                }
+                again = true;
+            }
+            Some(request) = commands.recv() => {
                 let Some(player) = &shown else { continue };
-                let (interface, method) = match command {
-                    MediaCommand::Raise => (ROOT, "Raise"),
-                    MediaCommand::PlayPause => (PLAYER, "PlayPause"),
-                    MediaCommand::Next => (PLAYER, "Next"),
-                    MediaCommand::Previous => (PLAYER, "Previous"),
+                let (interface, method) = match request {
+                    MediaRequest::Command(MediaCommand::Raise) => (ROOT, "Raise"),
+                    MediaRequest::Command(MediaCommand::PlayPause) => (PLAYER, "PlayPause"),
+                    MediaRequest::Command(MediaCommand::Next) => (PLAYER, "Next"),
+                    MediaRequest::Command(MediaCommand::Previous) => (PLAYER, "Previous"),
+                    MediaRequest::Like(track, like) => {
+                        tokio::spawn(set_liked(session.clone(), player.player.clone(), track, like, check.clone()));
+                        continue;
+                    }
+                    MediaRequest::Check(_) => continue,
                 };
                 // A player that hangs must not hold up the others.
                 let (session, player) = (session.clone(), player.player.clone());
@@ -437,10 +479,30 @@ async fn media(
     }
 }
 
+/// Names the state and not a change, so that nothing goes wrong if the track changes meanwhile.
+async fn set_liked(
+    session: Connection,
+    player: String,
+    track: OwnedObjectPath,
+    like: bool,
+    check: UnboundedSender<MediaRequest>,
+) {
+    let name = Some(player.as_str());
+    let arguments = (track, like);
+    let call = session.call_method(name, PLAYER_PATH, Some(LIKE), "SetLiked", &arguments);
+    match tokio::time::timeout(CHECK, call).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => tracing::warn!("{player}: {err}"),
+        Err(_) => tracing::warn!("{player}: no answer"),
+    }
+    tokio::time::sleep(CHECK).await;
+    _ = check.send(MediaRequest::Check(player));
+}
+
 /// Whether a change of a player matters here. Some players announce their position all the time while they play, which
 /// is not shown. The name of the player and whether it can show its window are on the other interface.
 fn worth_reading<'a>(interface: &str, mut names: impl Iterator<Item = &'a String>) -> bool {
-    interface == ROOT || (interface == PLAYER && names.any(|name| name != "Position"))
+    interface == ROOT || interface == LIKE || (interface == PLAYER && names.any(|name| name != "Position"))
 }
 
 /// `old` is what was known of the player before.
@@ -476,6 +538,10 @@ async fn read_player(session: &Connection, name: &str, old: Option<&Media>) -> O
         .await
         .ok()??;
 
+    // Nearly every player says at once that it does not know this. One that says nothing is not lost for it.
+    let like = properties.get_all(InterfaceName::from_static_str(LIKE).ok()?);
+    let like = tokio::time::timeout(Duration::from_millis(500), like).await;
+
     let text = |map: &HashMap<String, OwnedVariant>, key: &str| {
         map.get(key)
             .and_then(|value| value.downcast_ref::<&str>().ok())
@@ -497,6 +563,11 @@ async fn read_player(session: &Connection, name: &str, old: Option<&Media>) -> O
         .and_then(|value| value.try_clone().ok())
         .and_then(|value| value.try_into().ok())
         .unwrap_or_default();
+    let track = metadata
+        .get("mpris:trackid")
+        .and_then(|value| OwnedObjectPath::try_from(value.try_clone().ok()?).ok());
+    let like = like.ok().and_then(Result::ok);
+    let liked = like.and_then(|like| liked(like.get("Liked")?, track.as_ref()));
     let status = text(&player, "PlaybackStatus");
     Some(Media {
         player: name.to_owned(),
@@ -515,6 +586,25 @@ async fn read_player(session: &Connection, name: &str, old: Option<&Media>) -> O
         playing: status == "Playing",
         can_next: flag("CanGoNext"),
         can_previous: flag("CanGoPrevious"),
+        track,
+        liked,
+    })
+}
+
+/// What the property `Liked` says about this track. `None` if it cannot be liked.
+fn liked(value: &OwnedVariant, track: Option<&OwnedObjectPath>) -> Option<Liked> {
+    let (about, liked) = <(OwnedObjectPath, String)>::try_from(value.try_clone().ok()?).ok()?;
+    let liked = match liked.as_str() {
+        "yes" => Liked::Yes,
+        "no" => Liked::No,
+        "unknown" => Liked::Unknown,
+        _ => return None,
+    };
+    // Right after a change of the track the player may speak about another one.
+    Some(if track == Some(&about) {
+        liked
+    } else {
+        Liked::Unknown
     })
 }
 
@@ -735,10 +825,29 @@ mod tests {
             names(&["Tracks"]).iter()
         ));
         assert!(worth_reading(ROOT, names(&["CanRaise"]).iter()));
+        assert!(worth_reading(LIKE, names(&["Liked"]).iter()));
         assert!(worth_reading(
             PLAYER,
             names(&["Position", "Metadata"]).iter()
         ));
+    }
+
+    #[test]
+    fn a_like_belongs_to_one_track() {
+        let track = |name: &str| OwnedObjectPath::try_from(name).unwrap();
+        let (a, b) = (track("/track/a"), track("/track/b"));
+        let about = |state: &str, on: Option<&OwnedObjectPath>| {
+            let value = Variant::from((a.clone(), state.to_owned()));
+            liked(&value.try_to_owned().unwrap(), on)
+        };
+        assert_eq!(about("yes", Some(&a)), Some(Liked::Yes));
+        assert_eq!(about("no", Some(&a)), Some(Liked::No));
+        assert_eq!(about("unknown", Some(&a)), Some(Liked::Unknown));
+        assert_eq!(about("yes", Some(&b)), Some(Liked::Unknown));
+        assert_eq!(about("yes", None), Some(Liked::Unknown));
+        assert_eq!(about("unsupported", Some(&a)), None);
+        let text = Variant::from("yes").try_to_owned().unwrap();
+        assert_eq!(liked(&text, Some(&a)), None);
     }
 
     #[test]

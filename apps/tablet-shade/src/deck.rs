@@ -34,6 +34,8 @@ pub enum Message {
     Toggle,
     Next,
     Previous,
+    /// The heart: like the track, or not any more.
+    Like,
     /// The finger moves the position, in seconds.
     Drag(u32),
     Dropped,
@@ -255,6 +257,12 @@ impl Deck {
             Message::Previous => {
                 self.players.use_current(|_| ());
                 self.control(Command::Previous);
+            }
+            Message::Like => {
+                let like = self.players.use_current(|media| media.like(now));
+                if let Some((track, like)) = like.flatten() {
+                    self.control(Command::Like(track, like));
+                }
             }
             Message::Drag(second) => {
                 self.dragged = Some(second);

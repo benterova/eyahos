@@ -10,7 +10,7 @@ use crate::icons::{Source, Symbol};
 use crate::notices::{self, Group};
 use crate::paint::{Align, Painter, Resources, style};
 use crate::scrub::{BULGE, Strip};
-use crate::services::{Media, MediaCommand};
+use crate::services::{Liked, Media, MediaCommand};
 use crate::tasks::{LABEL, RADIUS};
 use crate::ui::{
     CELL, CardKind, Focus, GRID_TOP, Host, Layout, MenuAction, RAISED, RECENTS, RECENTS_HEIGHT,
@@ -705,6 +705,20 @@ fn media_button(
     p.hit(x - 26.0, y - 30.0, 52.0, 60.0, target);
 }
 
+/// The heart, if the player knows whether the track is liked. It keeps its distance from the other buttons.
+fn heart(state: &State, media: &Media, p: &mut Painter<'_>, x: f32, y: f32) {
+    let symbol = match media.liked {
+        Some(Liked::Yes) => Symbol::HeartFilled,
+        Some(Liked::No) => Symbol::Heart,
+        Some(Liked::Unknown) | None => return,
+    };
+    let text = p.res.theme.text;
+    let glow = state.glow(Host::Home, &Target::Like);
+    p.fill(x - 26.0, y - 26.0, 52.0, 52.0, 26.0, text.fade(glow));
+    p.symbol(symbol, x, y, 26.0, text);
+    p.hit(x - 26.0, y - 30.0, 52.0, 60.0, Target::Like);
+}
+
 /// The card about media in portrait: in the room between the digits of the clock and the end of the rows, and exactly
 /// as high as the digits. The lines below them stay free.
 fn media_beside(
@@ -715,6 +729,8 @@ fn media_beside(
     top: f32,
     digits: f32,
 ) {
+    /// From the middle to the heart. Between it and the button for the previous track are 20 pixels.
+    const HEART_ASIDE: f32 = 144.0;
     /// Title, artist and buttons with the gaps above them.
     const BELOW: f32 = 138.0;
     let shown = state.media_shown.pos.clamp(0.0, 1.0);
@@ -777,6 +793,10 @@ fn media_beside(
         };
         media_button(state, p, center + aside, bottom - 26.0, symbol, command, size);
     }
+    // On a tablet that is too small for it there is none.
+    if width / 2.0 + ROW_PAD >= HEART_ASIDE + 26.0 {
+        heart(state, media, p, center - HEART_ASIDE, bottom - 26.0);
+    }
     (p.alpha, p.shift.1) = (alpha, shift);
 }
 
@@ -807,6 +827,12 @@ fn media_card(state: &State, media: &Media, p: &mut Painter<'_>, x: f32, y: f32,
     let mut right = x + width;
     for (symbol, command, size) in media_buttons(media).into_iter().rev() {
         media_button(state, p, right - 26.0, middle, symbol, command, size);
+        right -= 56.0;
+    }
+    // The place stays free while the player does not know, so that the title does not jump.
+    if media.liked.is_some() {
+        right -= 16.0;
+        heart(state, media, p, right - 26.0, middle);
         right -= 56.0;
     }
     let left = x + ART + 18.0;
