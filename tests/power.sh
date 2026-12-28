@@ -28,6 +28,8 @@ case " $* " in *" get-property "*" BlockInhibited ") echo "s \"handle-power-key$
   *" get-property "*" PreparingForSleep ") [ ! -e "$t/no-logind" ] || exit 1; [ -e "$t/asleep" ] && echo "b true" || echo "b false" ;; *) exit 1 ;; esac
 S
 stub sleep <<'S'
+# The short waits of the 20 silent seconds: one line of the file "soon" for each
+if [ "$1" = 2 ]; then echo >> "$t/short"; now=$(head -1 "$t/soon"); sed -i 1d "$t/soon"; cd "$t"; eval "$now"; exit 0; fi
 echo "sleep $1" >> "$t/log"
 [ "$(grep -c '^sleep 60$' "$t/log")" -lt 20 ] || { echo "never ends" >> "$t/log"; kill $PPID; }
 [ "$1" = 60 ] || exit 0
@@ -37,7 +39,7 @@ export PATH="$t/bin:$PATH" XDG_RUNTIME_DIR="$t/run"
 SH=${POWER_SH:-/bin/sh}; export SH
 # state <screen> <battery status> <sink state>, then what happens in each minute
 # slept: a sleep began and ended in this minute. broken: the kernel broke one off. The kernel counts both.
-state() { rm -f "$t/log" "$t/refuse" "$t/asleep" "$t/look" "$t/looks" "$t/no-logind" "$t/run"/*; echo 3 > "$t/stats/success"; echo 1 > "$t/stats/fail"; echo "$1" > "$t/screen"; echo "$2" > "$t/supply/status"; echo "$3" > "$t/sink"; echo > "$t/inhibit"; shift 3; printf '%s\n' "$@" > "$t/later"; : > "$t/log"; }
+state() { rm -f "$t/short" "$t/log" "$t/refuse" "$t/asleep" "$t/look" "$t/looks" "$t/no-logind" "$t/run"/*; echo 3 > "$t/stats/success"; echo 1 > "$t/stats/fail"; echo "$1" > "$t/screen"; echo "$2" > "$t/supply/status"; echo "$3" > "$t/sink"; echo > "$t/inhibit"; : > "$t/soon"; shift 3; printf '%s\n' "$@" > "$t/later"; : > "$t/log"; }
 slept='echo $(($(cat stats/success) + 1)) > stats/success'; broken='echo $(($(cat stats/fail) + 1)) > stats/fail'
 on='echo on > screen'; end="$slept; $on"   # the power button ended the sleep, and the screen came on
 run() { "$SH" "$t/power" "$@" || true; }
@@ -76,6 +78,12 @@ state off Discharging SUSPENDED "$slept; $on; \"\$SH\" \"\$t/power\"" : "$end"; 
 expect OSMLOMSM "power button wakes and is pressed again: only the new run goes on"
 state off Discharging SUSPENDED "$on"; echo 2 > "$t/look"; run idle-suspend; expect OM "the screen comes on during the questions: does not sleep"
 state off Discharging RUNNING 'echo IDLE > sink' : "$on"; : > "$t/no-logind"; run idle-suspend; expect OMMM "logind does not answer: does not sleep"
+
+state off Discharging IDLE : "$end"; printf '%s\n' : : 'echo RUNNING > sink' > "$t/soon"; echo 'echo IDLE > sink' > "$t/later"; echo "$end" >> "$t/later"
+run idle-suspend; expect OMSM "the gap between two songs: does not sleep in it"
+state off Discharging IDLE "$end"; run idle-suspend; expect OSM "silence"; [ "$(wc -l < "$t/short")" = 10 ] || { echo "FAIL: 20 seconds of silence"; exit 1; }
+state off Discharging IDLE; printf '%s\n' : 'echo other > run/tablet-power-token' > "$t/soon"; run idle-suspend; expect OM "a newer run took over during the silence: does not sleep"
+state off Discharging IDLE "$on"; printf '%s\n' : 'echo Charging > supply/status' > "$t/soon"; run idle-suspend; expect OM "plugged in during the silence: does not sleep"
 
 state on Discharging SUSPENDED : "$end"; run; expect LOMSM "power button: locks, sleeps a minute later"
 state on Discharging SUSPENDED "$slept" "$on"; run; expect LOMM "power button, then another sleep in the first minute: does not sleep right after it"

@@ -1,6 +1,6 @@
 #!/bin/sh
 # What the power button does while the screen is on. Bound to the PowerOff system action in COSMIC's shortcuts.
-#   Lock, then turn the screen off. On battery, sleep a minute later unless sound is playing.
+#   Lock, then turn the screen off. On battery, sleep about 80 seconds later unless sound is playing.
 # While the screen is off the compositor handles the button itself: it turns the screen on and this does not run.
 # "idle" is the lock command of cosmic-idle, which has turned the screen off by then.
 # "locked" comes from cosmic-idle after half a minute without a touch. It only turns off the screen of a locked session.
@@ -23,6 +23,13 @@ awake_minute() {
   busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager PreparingForSleep 2>/dev/null | grep -qx 'b false' && [ "$(sleeps)" = "$n" ]
 }
 screen_off() { wlopm | grep -qw off; }
+# Silent for 20 seconds. One look can fall into the gap between two songs or episodes, or meet a sound server that is too busy to answer.
+quiet() {
+  i=0; while [ $i -lt 10 ]; do playing && return 1; sleep 2; i=$((i + 1)); done
+  ! playing
+}
+mine() { [ "$(cat "$token" 2>/dev/null)" = $$ ]; }
+may_sleep() { mine && { [ -n "$charging_too" ] || discharging; } && ! kept_awake; }
 token="$XDG_RUNTIME_DIR/tablet-power-token"
 if [ "$1" = locked ]; then
   # The lock screen keeps this file while it is up. logind's LockedHint is not set by COSMIC.
@@ -37,9 +44,9 @@ wlopm --off '*'
 # cosmic-idle has its own time for a tablet that charges, so when it asks then, it means it
 charging_too=; may=1
 if [ "$1" != idle-suspend ]; then awake_minute || may=; elif ! discharging; then charging_too=1; fi
-while [ "$(cat "$token" 2>/dev/null)" = $$ ] && screen_off; do
-  # The screen again at the end: the questions in between take a moment, in which the user can have turned it on
-  if [ -n "$may" ] && { [ -n "$charging_too" ] || discharging; } && ! playing && ! kept_awake && screen_off; then
+while mine && screen_off; do
+  # All again after the 20 seconds, the screen last: the user can have turned it on, or on and off, meanwhile
+  if [ -n "$may" ] && may_sleep && quiet && may_sleep && screen_off; then
     systemctl --no-ask-password suspend
   fi
   if awake_minute; then may=1; else may=; fi
