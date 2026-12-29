@@ -6,6 +6,7 @@ mod anim;
 mod apps;
 mod canvas;
 mod capture;
+mod card;
 mod config;
 mod icons;
 mod localize;
@@ -13,8 +14,10 @@ mod notices;
 mod order;
 mod paint;
 mod player;
+mod prefs;
 mod scrub;
 mod services;
+mod sound;
 mod surface;
 mod tasks;
 mod text;
@@ -22,6 +25,7 @@ mod ui;
 mod view;
 mod watch;
 mod wayland;
+mod who;
 
 use services::Command;
 

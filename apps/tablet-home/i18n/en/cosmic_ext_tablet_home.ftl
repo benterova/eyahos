@@ -61,3 +61,21 @@ left-handed = Left-handed
 show-notifications = Notifications
 show-media = Now playing
 show-windows = Open apps
+
+# The card of an application
+card-notifications = Notifications
+card-home = On the home screen
+card-dock = Keep in the dock
+sound-later = Counts from the next time it plays
+sound-also = For everything in { $name }, also { $names }
+sound-shared = Sound is shared with { $name }
+sound-shared-open = Set the volume of { $name } for all of them
+status-plays = Plays sound
+status-open = Open
+status-background = Runs in the background
+status-off = Not running
+status-part = Runs inside { $name }
+status-memory = { $megabytes } MB of memory
+quit = Quit
+force-quit = Force quit
+force-quit-sure = Tap again to end it

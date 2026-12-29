@@ -24,6 +24,8 @@ pub struct Theme {
     /// Fields and cards.
     pub card: Color,
     pub on_card: Color,
+    /// Text on a card about something that cannot be undone.
+    pub danger: Color,
     pub icon_theme: String,
     pub font: String,
 }
@@ -70,6 +72,7 @@ impl Theme {
             on_sheet: solid(color!(theme.on_bg_color())),
             card: solid(color!(theme.primary_component_color())),
             on_card: solid(color!(theme.on_primary_component_color())),
+            danger: solid(color!(theme.destructive_text_color())),
             icon_theme: theme.icon_theme.clone(),
             font: theme.font.family.clone(),
         }
@@ -172,6 +175,7 @@ impl Resources {
 pub enum Align {
     Left,
     Center,
+    Right,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -298,6 +302,7 @@ impl<'a> Painter<'a> {
         let left = match align {
             Align::Left => x,
             Align::Center => x - width / 2.0,
+            Align::Right => x - width,
         };
         let origin_x = self.px(left + self.shift.0);
         let origin_y = ((y + self.shift.1 + self.origin) * scale + capital / 2.0).round() as i32;

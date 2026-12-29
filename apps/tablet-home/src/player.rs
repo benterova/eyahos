@@ -9,23 +9,32 @@
 use crate::apps::{App, browser, fold, web_browser};
 use crate::services::Media;
 use crate::tasks::Task;
+use crate::who::Names;
 use std::path::Path;
 use std::sync::Arc;
 
 /// Names of the application that a process belongs to, the surest first.
 pub fn process_names(pid: u32) -> Vec<String> {
+    let names = names_of(pid);
+    // The browser of a web application may have been started by another one, so the unit comes last.
+    let mut names: Vec<_> = [names.sandbox, names.program, names.unit]
+        .into_iter()
+        .flatten()
+        .collect();
+    names.dedup();
+    names
+}
+
+pub fn names_of(pid: u32) -> Names {
     let process = Path::new("/proc").join(pid.to_string());
     let read = |name: &str| std::fs::read(process.join(name)).unwrap_or_default();
     let text = |name: &str| String::from_utf8_lossy(&read(name)).into_owned();
-    let cgroup = text("cgroup");
-    // In a Flatpak this is the process that passes on the messages. It is in the same sandbox.
-    let sandbox = flatpak_name(&text("root/.flatpak-info"));
-    let program = program_name(&text("cmdline"));
-    // The browser of a web application may have been started by another one, so this comes last.
-    let unit = unit_name(&cgroup);
-    let mut names: Vec<_> = [sandbox, program, unit].into_iter().flatten().collect();
-    names.dedup();
-    names
+    Names {
+        // In a Flatpak this is the process that passes on the messages. It is in the same sandbox.
+        sandbox: flatpak_name(&text("root/.flatpak-info")),
+        program: program_name(&text("cmdline")),
+        unit: unit_name(&text("cgroup")),
+    }
 }
 
 fn flatpak_name(info: &str) -> Option<String> {

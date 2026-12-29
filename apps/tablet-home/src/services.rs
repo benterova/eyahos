@@ -118,6 +118,10 @@ pub struct Battery {
 #[derive(Debug)]
 pub enum Event {
     Command(Command),
+    /// Open the card of the application with this id, for the dock. The answer tells whether there is such an application.
+    Card(String, tokio::sync::oneshot::Sender<bool>),
+    /// The processes of the application with this id.
+    Running(String, crate::who::Running),
     Media(Option<Media>),
     Notices(Vec<Notice>),
     Battery(Option<Battery>),
@@ -223,15 +227,26 @@ impl Activation {
         _ = self.0.send(Event::Command(Command::Home));
     }
 
-    fn activate_action(
+    /// `card` takes the id of an application, and fails if it is not known.
+    async fn activate_action(
         &self,
         action_name: &str,
-        _parameter: Vec<&str>,
+        parameter: Vec<&str>,
         _platform_data: HashMap<&str, Variant<'_>>,
-    ) {
+    ) -> zbus::fdo::Result<()> {
+        if action_name == "card" {
+            let (answer, known) = tokio::sync::oneshot::channel();
+            let id = parameter.first().copied().unwrap_or_default().to_owned();
+            _ = self.0.send(Event::Card(id, answer));
+            return match known.await {
+                Ok(true) => Ok(()),
+                _ => Err(zbus::fdo::Error::InvalidArgs("no such application".into())),
+            };
+        }
         if let Some(command) = Command::parse(action_name) {
             _ = self.0.send(Event::Command(command));
         }
+        Ok(())
     }
 }
 

@@ -37,7 +37,7 @@ impl State {
     }
 
     /// Strength of the highlight behind something that can be pressed.
-    fn glow(&self, host: Host, target: &Target) -> f32 {
+    pub fn glow(&self, host: Host, target: &Target) -> f32 {
         let hovered = if self.hovered(host, target) { 0.07 } else { 0.0 };
         (0.16 * self.pressed(host, target)).max(hovered)
     }
@@ -1326,21 +1326,26 @@ fn menu(state: &State, p: &mut Painter<'_>, host: Host, size: (f32, f32)) {
             room,
         );
         if let Some(on) = item.on {
-            let (track, knob) = if on {
-                (theme.accent, theme.on_accent)
-            } else {
-                (theme.on_card.fade(0.25), theme.on_card)
-            };
-            let left = x + MENU_WIDTH - 66.0;
-            p.fill(left, middle - 14.0, 48.0, 28.0, 14.0, track);
-            let knob_x = if on { left + 23.0 } else { left + 3.0 };
-            p.fill(knob_x, middle - 11.0, 22.0, 22.0, 11.0, knob);
+            switch(p, x + MENU_WIDTH - 66.0, middle, on);
         }
         p.hit(x, top, MENU_WIDTH, MENU_ROW, target);
         top += MENU_ROW;
     }
     p.shift = (0.0, 0.0);
     p.alpha = 1.0;
+}
+
+/// A switch with its left end at `x`.
+pub fn switch(p: &mut Painter<'_>, x: f32, middle: f32, on: bool) {
+    let theme = &p.res.theme;
+    let (track, knob) = if on {
+        (theme.accent, theme.on_accent)
+    } else {
+        (theme.on_card.fade(0.25), theme.on_card)
+    };
+    p.fill(x, middle - 14.0, 48.0, 28.0, 14.0, track);
+    let knob_x = if on { x + 23.0 } else { x + 3.0 };
+    p.fill(knob_x, middle - 11.0, 22.0, 22.0, 11.0, knob);
 }
 
 /// Finds a place next to the row or the finger, on the side with room. Also returns the direction it comes from.

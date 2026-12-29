@@ -6,6 +6,7 @@ use crate::capture::{self, Shots};
 use crate::icons;
 use crate::paint::Resources;
 use crate::services::{self, Command, Request};
+use crate::sound::{Sound, Stream};
 use crate::surface::Surface;
 use crate::tasks::{self, Tasks, Window};
 use crate::ui::{CardKind, Effect, Host, Key, Ui};
@@ -45,10 +46,12 @@ use smithay_client_toolkit::{
     delegate_layer, delegate_output, delegate_pointer, delegate_registry, delegate_seat,
     delegate_shm, delegate_touch, registry_handlers,
 };
-use std::sync::Mutex;
+use smithay_client_toolkit::shm::slot::SlotPool;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use wayland_client::globals::registry_queue_init;
+use wayland_client::protocol::wl_shm::Format;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface, wl_touch};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
@@ -63,6 +66,8 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
+/// The card of an application. The compositor does not know this name, so it stays above windows.
+const CARD_NAMESPACE: &str = "cosmic-ext-tablet-card";
 /// The compositor treats the surfaces with this name as the home screen.
 const NAMESPACE: &str = "cosmic-ext-tablet-home";
 /// Margin of the closed sheet. Far enough outside for every screen in every orientation, so that turning the screen does
@@ -86,7 +91,7 @@ const BUTTON_RIGHT: u32 = 0x111;
 
 pub fn run(command: Option<Command>) {
     let (events, event_queue) = channel::channel();
-    let Some(requests) = services::start(command, events) else {
+    let Some(requests) = services::start(command, events.clone()) else {
         // The running instance got the command.
         return;
     };
@@ -107,6 +112,7 @@ pub fn run(command: Option<Command>) {
 
     let (icons_done, icon_queue) = channel::channel();
     let (changes, change_queue) = channel::channel();
+    let (streams, stream_queue) = channel::channel();
     let missing = |name: &str| -> ! {
         tracing::error!("the compositor does not support {name}");
         std::process::exit(1);
@@ -134,6 +140,10 @@ pub fn run(command: Option<Command>) {
         qh,
         handle: handle.clone(),
         surfaces: None,
+        card: None,
+        events,
+        streams,
+        sound: None,
         ui: Ui::new(Resources::new(icons::loader(icons_done))),
         requests,
         seat: None,
@@ -187,6 +197,17 @@ pub fn run(command: Option<Command>) {
             }
         })
         .expect("cannot watch the files");
+    handle
+        .insert_source(stream_queue, |event, (), app: &mut App| {
+            if let channel::Event::Msg(streams) = event {
+                // Without a card this changes nothing on the screen.
+                let dirty = app.dirty || app.ui.state.card.is_some();
+                app.touch_time();
+                app.dirty = dirty;
+                app.ui.state.set_streams(streams);
+            }
+        })
+        .expect("cannot watch the sound");
 
     loop {
         app.update();
@@ -200,6 +221,37 @@ pub fn run(command: Option<Command>) {
 struct Surfaces {
     home: Surface,
     sheet: Surface,
+}
+
+/// The card of an application, only while it is open.
+struct CardSurfaces {
+    /// One pixel, stretched over the screen. It takes all touches, so their places do not move with the card.
+    veil: Surface,
+    veil_pool: SlotPool,
+    /// Its opacity from 0 to 255.
+    dark: Option<u8>,
+    card: Surface,
+    /// Left, upper edge, width and height that the compositor was asked for.
+    place: [i32; 4],
+}
+
+impl CardSurfaces {
+    fn darken(&mut self, dark: u8) -> bool {
+        if self.dark == Some(dark) || !self.veil.is_configured() {
+            return false;
+        }
+        let Ok((buffer, canvas)) = self.veil_pool.create_buffer(1, 1, 4, Format::Argb8888) else {
+            return false;
+        };
+        canvas[..4].copy_from_slice(&(u32::from(dark) << 24).to_ne_bytes());
+        let surface = self.veil.wl_surface();
+        if buffer.attach_to(surface).is_err() {
+            return false;
+        }
+        surface.damage_buffer(0, 0, 1, 1);
+        self.dark = Some(dark);
+        true
+    }
 }
 
 impl Surfaces {
@@ -217,6 +269,7 @@ impl Surfaces {
         match host {
             Host::Home => &mut self.home,
             Host::Sheet => &mut self.sheet,
+            Host::Card => unreachable!("the card has surfaces of its own"),
         }
     }
 }
@@ -255,6 +308,11 @@ struct App {
     handle: LoopHandle<'static, Self>,
 
     surfaces: Option<Surfaces>,
+    card: Option<CardSurfaces>,
+    events: channel::Sender<services::Event>,
+    streams: channel::Sender<Vec<Stream>>,
+    /// Only while somebody has to know what plays.
+    sound: Option<Sound>,
     ui: Ui,
     requests: UnboundedSender<Request>,
 
@@ -291,33 +349,107 @@ struct App {
 }
 
 impl App {
+    fn new_surface(&self, layer: Layer, name: &'static str) -> Surface {
+        let surface = self.compositor.create_surface(&self.qh);
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(&surface, &self.qh, ()));
+        let fractional = viewport
+            .as_ref()
+            .and(self.fractional.as_ref())
+            .map(|manager| manager.get_fractional_scale(&surface, &self.qh, ()));
+        let layer =
+            self.layer_shell
+                .create_layer_surface(&self.qh, surface, layer, Some(name), None);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        Surface::new(layer, viewport, fractional)
+    }
+
+    /// Makes, moves, draws and removes the card. Returns whether it waits for the next frame.
+    fn show_card(&mut self) -> bool {
+        let Some(([x, y, w, h], dark)) = self.ui.state.card_place() else {
+            if self.card.take().is_some() {
+                self.finger_host.retain(|(_, host)| *host != Host::Card);
+            }
+            return false;
+        };
+        let place = [x, y, w, h].map(|length| length.round() as i32);
+        if self.card.is_none() {
+            let Ok(veil_pool) = SlotPool::new(256, &self.shm) else {
+                return false;
+            };
+            let veil = self.new_surface(Layer::Overlay, CARD_NAMESPACE);
+            veil.layer.set_anchor(Anchor::all());
+            veil.layer.set_exclusive_zone(-1);
+            veil.layer.commit();
+            let card = self.new_surface(Layer::Overlay, CARD_NAMESPACE);
+            card.layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+            card.layer.set_exclusive_zone(-1);
+            card.layer
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            card.layer.set_size(place[2] as u32, place[3] as u32);
+            card.layer.set_margin(place[1], 0, 0, place[0]);
+            if let Ok(region) = Region::new(&self.compositor) {
+                card.wl_surface()
+                    .set_input_region(Some(region.wl_region()));
+            }
+            card.layer.commit();
+            self.card = Some(CardSurfaces {
+                veil,
+                veil_pool,
+                dark: None,
+                card,
+                place,
+            });
+            return false;
+        }
+        let scene = self.ui.card_scene();
+        let Some(surfaces) = &mut self.card else {
+            return false;
+        };
+        if surfaces.darken((dark * 255.0).round() as u8) {
+            surfaces.veil.layer.commit();
+        }
+        let mut changed = false;
+        if surfaces.place != place {
+            let layer = &surfaces.card.layer;
+            layer.set_margin(place[1], 0, 0, place[0]);
+            if surfaces.place[2..] != place[2..] {
+                layer.set_size(place[2] as u32, place[3] as u32);
+            }
+            surfaces.place = place;
+            changed = true;
+        }
+        // While the size changes the old picture stays.
+        let fits = surfaces.card.size == (place[2] as u32, place[3] as u32);
+        if surfaces.card.is_configured() && fits {
+            match surfaces.card.attach(scene, &self.shm) {
+                Ok(drawn) => changed |= drawn,
+                Err(()) => self.dirty = true,
+            }
+        }
+        if changed {
+            if surfaces.card.is_configured() {
+                surfaces.card.request_frame(&self.qh);
+            }
+            surfaces.card.layer.commit();
+        }
+        changed && surfaces.card.is_configured()
+    }
+
     fn create_surfaces(&mut self) {
         if self.surfaces.is_some() {
             return;
         }
         let create = |zone: i32, margin: i32| {
-            let surface = self.compositor.create_surface(&self.qh);
-            let viewport = self
-                .viewporter
-                .as_ref()
-                .map(|viewporter| viewporter.get_viewport(&surface, &self.qh, ()));
-            let fractional = viewport
-                .as_ref()
-                .and(self.fractional.as_ref())
-                .map(|manager| manager.get_fractional_scale(&surface, &self.qh, ()));
-            let layer = self.layer_shell.create_layer_surface(
-                &self.qh,
-                surface,
-                Layer::Bottom,
-                Some(NAMESPACE),
-                None,
-            );
+            let surface = self.new_surface(Layer::Bottom, NAMESPACE);
+            let layer = &surface.layer;
             layer.set_anchor(Anchor::all());
             layer.set_exclusive_zone(zone);
-            layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
             layer.set_margin(margin, 0, -margin, 0);
             layer.commit();
-            Surface::new(layer, viewport, fractional)
+            surface
         };
         let home = create(-1, 0);
         // This one stays below the panel, which also tells how high the panel is.
@@ -327,6 +459,26 @@ impl App {
         self.waiting = None;
         self.dirty = true;
         self.prepare_sheet = true;
+    }
+
+    /// Whether it is one of the surfaces of the card.
+    fn card_configured(&mut self, layer: &LayerSurface, size: (u32, u32)) -> bool {
+        let scale = self.ui.res.scale;
+        let Some(card) = &mut self.card else {
+            return false;
+        };
+        for surface in [&mut card.veil, &mut card.card] {
+            if surface.layer.wl_surface() == layer.wl_surface() {
+                if size.0 > 0 && size.1 > 0 && surface.size != size {
+                    surface.resize(size, scale);
+                    // The screen turned: the veil has to be stretched again.
+                    card.dark = None;
+                    self.dirty = true;
+                }
+                return true;
+            }
+        }
+        false
     }
 
     fn configured(&mut self, host: Host, size: (u32, u32)) {
@@ -487,6 +639,11 @@ impl App {
                 }
             }
         }
+        if let Some(card) = &mut self.card
+            && card.card.is_configured()
+        {
+            card.card.resize(card.card.size, scale);
+        }
         self.dirty = true;
         self.prepare_sheet = true;
     }
@@ -533,6 +690,16 @@ impl App {
                 find_window(toplevels.as_ref()?, window)
             });
         }
+        if self.ui.state.wants_sound() != self.sound.is_some() {
+            self.sound = if self.sound.is_none() {
+                Sound::start(self.streams.clone())
+            } else {
+                None
+            };
+            if self.sound.is_none() {
+                self.ui.state.set_streams(Vec::new());
+            }
+        }
         self.run_effects();
         if !self.moving {
             self.tell_places();
@@ -542,6 +709,9 @@ impl App {
         if let Some(surfaces) = &mut self.surfaces {
             surfaces.home.trim(now);
             surfaces.sheet.trim(now);
+        }
+        if let Some(card) = &mut self.card {
+            card.card.trim(now);
         }
         self.set_timer(now);
     }
@@ -559,6 +729,7 @@ impl App {
         let covered = state.sheet.pos <= 0.0 && visible;
 
         let mut asked = false;
+        let has_card = state.card.is_some() || self.card.is_some();
         if surfaces.home.is_configured() && !covered {
             let scene = self.ui.home_scene();
             match surfaces.home.attach(scene, &self.shm) {
@@ -602,6 +773,12 @@ impl App {
                 surfaces.sheet.layer.commit();
             }
         }
+        if has_card {
+            asked |= self.show_card();
+        }
+        let Some(surfaces) = &mut self.surfaces else {
+            return;
+        };
         if !asked && (self.moving || self.dirty) {
             // Nothing visible changed in this step, but the motion goes on.
             let surface = if covered {
@@ -630,8 +807,9 @@ impl App {
             .filter(|_| self.dirty || self.moving)
             .map(|since| since + FRAME_LIMIT);
         let trim = self.surfaces.as_ref().and_then(|surfaces| {
-            let both = [&surfaces.home, &surfaces.sheet];
-            both.into_iter().filter_map(Surface::trim_at).min()
+            let card = self.card.as_ref().map(|card| &card.card);
+            let all = [&surfaces.home, &surfaces.sheet].into_iter().chain(card);
+            all.filter_map(Surface::trim_at).min()
         });
         let next = [
             Some(minute),
@@ -696,6 +874,13 @@ impl App {
                 Effect::Dismiss(ids) => _ = self.requests.send(Request::Dismiss(ids)),
                 Effect::Activate(window) => self.act_on_window(window, false),
                 Effect::Close(window) => self.act_on_window(window, true),
+                Effect::Level(stream, level) => {
+                    if let Some(sound) = &self.sound {
+                        sound.set(stream, level);
+                    }
+                }
+                Effect::Look(app) => self.look(app, false),
+                Effect::Kill(app) => self.look(app, true),
                 Effect::TextInput(wanted) => {
                     self.composing.wanted = wanted;
                     // Asking again shows a keyboard that was closed.
@@ -705,6 +890,21 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Finds the processes of an application, and ends them. It reads a lot of small files, so it does not hold up the
+    /// drawing.
+    fn look(&self, app: Arc<crate::apps::App>, kill: bool) {
+        let apps = self.ui.state.all_apps().to_vec();
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            if kill {
+                crate::who::kill(&app, &apps);
+            } else {
+                let running = crate::who::running(&app, &apps);
+                _ = events.send(services::Event::Running(app.id.clone(), running));
+            }
+        });
     }
 
     /// The new window may only take the focus with a token from the compositor.
@@ -735,6 +935,8 @@ impl App {
         let state = &mut self.ui.state;
         match event {
             Event::Command(command) => state.command(command),
+            Event::Card(id, answer) => _ = answer.send(state.open_card_of(&id)),
+            Event::Running(id, running) => state.looked(&id, running),
             Event::Media(media) => state.set_media(media),
             Event::Notices(notices) => state.set_notices(notices),
             Event::Battery(battery) => state.battery = battery,
@@ -779,6 +981,11 @@ impl App {
     }
 
     fn host(&self, surface: &wl_surface::WlSurface) -> Option<Host> {
+        if let Some(card) = &self.card
+            && surface == card.veil.wl_surface()
+        {
+            return Some(Host::Card);
+        }
         self.surfaces.as_ref()?.host(surface)
     }
 
@@ -976,6 +1183,7 @@ impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
         // The screen went away. Start over on another one, or when it is back.
         self.surfaces = None;
+        self.card = None;
         self.drop_touch();
         self.ui.state.go_home(true);
         if self.outputs.outputs().next().is_some() {
@@ -991,7 +1199,9 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        if let Some(host) = self.host(layer.wl_surface()) {
+        if self.card_configured(layer, configure.new_size) {
+            self.dirty = true;
+        } else if let Some(host) = self.host(layer.wl_surface()) {
             self.touch_time();
             self.configured(host, configure.new_size);
         }

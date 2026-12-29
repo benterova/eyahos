@@ -125,13 +125,29 @@ impl App {
         u8::from(!program.is_empty() && !window.contains('.') && name == plain(&program)) * 2
     }
 
-    fn is_web(&self) -> bool {
+    pub fn is_web(&self) -> bool {
         let exec = self.entry.exec().unwrap_or_default();
         is_web_id(&self.id) || exec.contains("--app-id=") || exec.contains("--app=")
     }
 
+    /// Whether it starts a browser with a profile of its own, in the same process as the others.
+    pub fn has_profile(&self) -> bool {
+        self.entry.exec().unwrap_or_default().contains("--profile-directory=")
+    }
+
+    /// What the application may call itself, whatever the owner calls it.
+    pub fn own_names(&self) -> Vec<String> {
+        let name = self.entry.name::<&str>(&[]).map(Cow::into_owned);
+        let mut names: Vec<_> = [Some(self.id.clone()), name, self.wm_class.clone()]
+            .into_iter()
+            .flatten()
+            .collect();
+        names.dedup();
+        names
+    }
+
     /// The program that the desktop file starts, without what only leads to it.
-    fn program(&self) -> String {
+    pub fn program(&self) -> String {
         let mut words = self.entry.exec().unwrap_or_default().split_whitespace();
         let first = words.next().unwrap_or_default().trim_matches('"');
         let first = first.rsplit('/').next().unwrap_or_default();
