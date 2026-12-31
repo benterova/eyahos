@@ -43,6 +43,7 @@ With an SSH key in `eyahos.conf`: `ssh tablet@172.16.42.1` over the USB cable. A
 |---|---|
 | Deep sleep off | `sudo touch /var/lib/tab-deepsleep/off` |
 | Hardware video in Brave off | `sudo touch /etc/brave-video.off` |
+| Fast charging at 9 V | `tab-fastcharge on`, `off` or `status`. Off at first. Read [what was tested](STATUS.md#new-in-031-fast-charging-off-until-you-switch-it-on) before |
 | Power and speed | `foregroundctl mode automatic`, `saver` or `performance` |
 | The lock screen's passcode | `passwd`, digits only |
 | Restart the desktop | `sudo systemctl restart cosmic-tablet` (closes all apps) |

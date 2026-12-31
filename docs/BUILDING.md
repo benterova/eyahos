@@ -38,12 +38,12 @@ Always go through the package. Files copied by hand are gone after the next upda
 
 The modules belong to one exact kernel. Copy `out/kernel/modules/lib/modules/*` to `/usr/lib/modules/` on the tablet first and run `sudo depmod -a` for the new version, then run `./eyahos flash`. Keep the old boot images: with them you can go back.
 
-## From 0.2.0 to 0.3.0
+## From 0.3.0 to 0.3.1
 
-The packages hold the desktop. The voice typing service and `foregroundd` are part of the image only, so on a tablet that is already installed they need a copy of their own. The microphone key of the new keyboard does not work without the first one. On the PC, after `./eyahos download`:
+Only the charger driver and its switch are new, so three files are enough. On the PC, after `./eyahos download`:
 
 ```sh
-tar cz -C out/debs eyahos-desktop_0.3.0_arm64.deb eyahos-audiobooks_0.3.0_arm64.deb -C ../native tablet-dictate foregroundd -C ../../services/tablet-dictate/system . \
+tar cz -C out/kernel/modules/lib/modules/7.3.11-gta9pwifi-tab3/updates cx25890h_charger.ko -C ../../../../../../../system/charge-guard tab-charge-guard.service tab-fastcharge \
   | ssh tablet@172.16.42.1 'mkdir -p up && tar xz -C up'
 ```
 
@@ -51,7 +51,29 @@ Then on the tablet:
 
 ```sh
 cd ~/up
-sudo apt install ./eyahos-desktop_0.3.0_arm64.deb ./eyahos-audiobooks_0.3.0_arm64.deb
+sudo install -m644 cx25890h_charger.ko /lib/modules/7.3.11-gta9pwifi-tab3/updates/
+sudo install -m644 tab-charge-guard.service /etc/systemd/system/
+sudo install -m755 tab-fastcharge /usr/local/bin/
+sudo depmod 7.3.11-gta9pwifi-tab3
+sudo reboot
+```
+
+## From 0.2.0 to 0.3.0
+
+This installs the packages of 0.3.1, which are the same but for the number. Afterwards also do the steps for 0.3.1 above.
+
+The packages hold the desktop. The voice typing service and `foregroundd` are part of the image only, so on a tablet that is already installed they need a copy of their own. The microphone key of the new keyboard does not work without the first one. On the PC, after `./eyahos download`:
+
+```sh
+tar cz -C out/debs eyahos-desktop_0.3.1_arm64.deb eyahos-audiobooks_0.3.1_arm64.deb -C ../native tablet-dictate foregroundd -C ../../services/tablet-dictate/system . \
+  | ssh tablet@172.16.42.1 'mkdir -p up && tar xz -C up'
+```
+
+Then on the tablet:
+
+```sh
+cd ~/up
+sudo apt install ./eyahos-desktop_0.3.1_arm64.deb ./eyahos-audiobooks_0.3.1_arm64.deb
 sudo install -m755 tablet-dictate /usr/local/bin/
 sudo install -Dm644 -t /etc/systemd/user tablet-dictate.socket tablet-dictate.service
 sudo install -m644 -t /usr/share/applications tablet-dictate*.desktop

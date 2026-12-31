@@ -1,6 +1,6 @@
 # What is tested, and what is not
 
-As of 30 December 2026, version 0.3.0. "The first tablet" is one SM-X210 with bootloader revision 2, One UI firmware `X210XXU2CXE6` and a Chipone ICNL9951R screen made by Xinxian.
+As of 30 December 2026, version 0.3.1. "The first tablet" is one SM-X210 with bootloader revision 2, One UI firmware `X210XXU2CXE6` and a Chipone ICNL9951R screen made by Xinxian.
 
 ## The way it gets onto a tablet
 
@@ -10,11 +10,26 @@ As of 30 December 2026, version 0.3.0. "The first tablet" is one SM-X210 with bo
 | `./eyahos backup` and `./eyahos install` | Tested against a simulated tablet (`tests/rescue.sh`), including the cases where they must refuse. **Not on a real tablet** |
 | `./eyahos flash` | **Not run on a real tablet.** It runs the same Heimdall command that was used by hand |
 | `./eyahos firmware` | Tested with `X210XXU2CXE6`. All files are identical to the ones that the first tablet uses |
-| A system made by `./eyahos image` | 0.3.0 starts in an emulated ARM computer with the kernel and start-up files that GitHub built: login, SSH keys, firewall, growing to the full disk. The emulator has no tablet hardware, so the desktop, modem and battery parts could not run there. **Never started on a tablet** |
+| A system made by `./eyahos image` | 0.3.1 starts in an emulated ARM computer with the kernel and start-up files that GitHub built: login, SSH keys, firewall, growing to the full disk. The emulator has no tablet hardware, so the desktop, modem and battery parts could not run there. **Never started on a tablet** |
 | Other bootloader revisions, other regions | Not tested |
 | Going back to Android | Not tested |
 
 If you are the first to try one of these, please open an issue and say how it went.
+
+## New in 0.3.1: fast charging, off until you switch it on
+
+With `tab-fastcharge on`, the tablet asks a USB-C charger for 9 V over USB Power Delivery and draws at most 1650 mA from it, about 15 W. The driver goes back to 5 V when the voltage, a temperature or the chip is not as expected, when the cable is pulled, and before sleep. The voltage limit of the battery stays the same, and there is no option to raise it.
+
+| | |
+|---|---|
+| First tablet, one USB-C laptop charger, 30 December 2026 | Passed: 9 V after 11 seconds, pulling the cable at 9 V, plugging in again, pulling and plugging quickly, pulling with the screen off, unloading the driver at 9 V. That was a local build of the same charging code |
+| The driver built by GitHub | Loads in the emulated ARM computer, and the switch works there. **It has not charged a tablet** |
+| Simulated chips, chargers and battery | 106,290 checks passed. The simulation rests on our own assumptions about the chips |
+| Pulling the cable while the tablet really sleeps | **Not tested** |
+| Other chargers, other tablets, months of use | **Not tested** |
+| The kernel hangs at 9 V | The charger then stays at 9 V until the cable is pulled. The chip lowers its currents by itself after 40 seconds. Not tested |
+
+Stay near the tablet the first few times, and switch it off with `tab-fastcharge off` if anything looks wrong.
 
 ## New in 0.3.0, and how far it is tested
 
@@ -59,7 +74,7 @@ Known faults and surprises:
 | Auto-rotate, light sensor, magnetic cover | Work, with the calibration from the tablet's own `persist` partition |
 | Video decoding | H.264, VP9 and 8-bit HEVC up to 1920x1200. No AV1, no 10-bit HEVC |
 | Video encoding | Blocked on purpose |
-| Battery, charging | Work, without fast charging. A driver stops charging when the battery is too cold or too hot. It cannot raise a limit |
+| Battery, charging | Work. A driver stops charging when the battery is too cold or too hot. Fast charging at 9 V is off until you switch it on, see [above](#new-in-031-fast-charging-off-until-you-switch-it-on) |
 | Deep sleep | Works. Turns itself off after two failures in a row |
 | Video calls | Not confirmed |
 | Cameras | Not included, see [COMPONENTS.md](COMPONENTS.md#left-out-on-purpose) |
