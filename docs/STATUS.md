@@ -10,7 +10,7 @@ As of 30 December 2026, version 0.3.0. "The first tablet" is one SM-X210 with bo
 | `./eyahos backup` and `./eyahos install` | Tested against a simulated tablet (`tests/rescue.sh`), including the cases where they must refuse. **Not on a real tablet** |
 | `./eyahos flash` | **Not run on a real tablet.** It runs the same Heimdall command that was used by hand |
 | `./eyahos firmware` | Tested with `X210XXU2CXE6`. All files are identical to the ones that the first tablet uses |
-| A system made by `./eyahos image` | Starts in an emulated ARM computer with the kernel and start-up files that GitHub built: login, SSH keys, firewall, growing to the full disk. The emulator has no tablet hardware, so the desktop, modem and battery parts could not run there. **Never started on a tablet** |
+| A system made by `./eyahos image` | 0.3.0 starts in an emulated ARM computer with the kernel and start-up files that GitHub built: login, SSH keys, firewall, growing to the full disk. The emulator has no tablet hardware, so the desktop, modem and battery parts could not run there. **Never started on a tablet** |
 | Other bootloader revisions, other regions | Not tested |
 | Going back to Android | Not tested |
 
@@ -30,7 +30,7 @@ These changes run on the first tablet, installed there one by one from local bui
 | Split screen with the keyboard, changing places, smoother drawing | Tested on a PC. Installed, not tried by hand |
 | No sleep in the gap between two songs, more priority for apps in a call | Installed. A real call was not tested |
 | Heart for Spotify in the media controls | Tested on a PC with a stand-in. Needs Spotifast from its fork |
-| Upgrade from 0.2.0 | See the release notes |
+| Upgrade from 0.2.0 with `apt install` | Works in the emulated ARM computer. Not tried on a tablet. Two services are not in the packages, see [BUILDING.md](BUILDING.md#from-020-to-030) |
 
 The apps YouTFast, Spotifast, ZapFast, Teams and RustCord have newer versions in their forks. They are not part of the image or the release.
 
