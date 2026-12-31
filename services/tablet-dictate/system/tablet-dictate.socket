@@ -1,0 +1,9 @@
+[Unit]
+Description=Voice typing
+
+[Socket]
+ListenStream=%t/tablet-dictate.sock
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

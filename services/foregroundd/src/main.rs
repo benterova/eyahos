@@ -6,6 +6,7 @@
 //! control groups that systemd makes for each application. `foregroundd --reset` puts the kernel's defaults back.
 mod apps;
 mod audio;
+mod call;
 mod cg;
 mod config;
 mod control;
@@ -30,6 +31,8 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Class {
+    /// In a call, wherever its window is.
+    Call,
     /// The window in front.
     Top,
     /// Seen or heard, but not in front.
@@ -60,6 +63,9 @@ struct Daemon {
     stale: bool,
     verbose: bool,
     tabs: memory::Tabs,
+    /// Programs that said they are in a call.
+    callers: Vec<call::Caller>,
+    call: call::Call,
 }
 
 impl Daemon {
@@ -68,7 +74,7 @@ impl Daemon {
         self.groups = apps::scan(self.cfg.uid);
         let shell = apps::shell_group(self.cfg.uid);
         if let Some(s) = &shell {
-            cg::write(s, "cpu.weight", self.cfg.shell_weight);
+            cg::write(s, "cpu.weight", self.shell_share());
             cg::write(s, "memory.low", self.cfg.shell_memory_low << 20);
             cg::write(s, "cpu.uclamp.min", self.engine.help.shell.max(self.cfg.base_shell));
         }
@@ -126,6 +132,10 @@ impl Daemon {
                 wanted.extend(g.paths.iter().filter(|p| self.seen.contains(*p)).map(|p| (p.clone(), Class::Perceptible)));
             }
         }
+        let calls = if self.cfg.call { call::in_call(&self.groups, self.callers.iter().map(|c| c.pid), self.sounding.iter()) } else { HashSet::new() };
+        for i in &calls {
+            wanted.extend(self.groups[*i].paths.iter().map(|p| (p.clone(), Class::Call)));
+        }
         let front = windows.iter().find(|w| w.activated);
         self.engine.front = front.map_or("desktop".to_string(), |w| store::clean(&w.app_id));
         self.engine.front_sound = !(self.sounding.is_empty() && self.faded.is_empty()) && front.is_some_and(|w| apps::find(&self.groups, &w.app_id).iter().any(|i| sound.contains(i)));
@@ -146,6 +156,36 @@ impl Daemon {
                 a.hidden.change(c, Instant::now());
             }
         }
+        self.surround(&calls);
+    }
+
+    /// The desktop stands next to the user's applications as a whole. Those are raised in a call, so it is raised with them: a finger
+    /// is answered as fast as without a call, and what a call moves back is the rest.
+    fn shell_share(&self) -> u64 {
+        if self.call.on { (self.cfg.shell_weight * call::RAISE).min(10000) } else { self.cfg.shell_weight }
+    }
+
+    /// What has to change around the applications in a call, or back when there is none any more.
+    fn surround(&mut self, calls: &HashSet<usize>) {
+        let was = self.call.on;
+        if calls.is_empty() {
+            if was {
+                self.call.end()
+            }
+        } else {
+            let pids: Vec<u32> = calls.iter().flat_map(|i| self.groups[*i].pids.iter().copied()).collect();
+            let paths: Vec<&Path> = calls.iter().flat_map(|i| self.groups[*i].paths.iter().map(|p| p.as_path())).collect();
+            self.call.begin(self.cfg.uid, &pids, &paths)
+        }
+        if was != self.call.on && let Some(s) = &self.engine.shell {
+            cg::write(s, "cpu.weight", self.shell_share());
+        }
+        if self.verbose && was != self.call.on {
+            println!("call {}", if self.call.on { "begins" } else { "ends" })
+        }
+        self.engine.calls = calls.iter().filter_map(|i| Some(self.groups[*i].paths.first()?.file_name()?.to_string_lossy().split('@').next()?.to_string())).collect();
+        self.engine.call_wake = self.call.on && self.cfg.call_wake;
+        self.apply_help();
     }
 
     fn apply(&self, p: &Path, c: Class) {
@@ -154,6 +194,7 @@ impl Daemon {
             println!("{c:?} {}", p.file_name().unwrap_or_default().to_string_lossy())
         }
         let (weight, low, max) = match c {
+            Class::Call => (k.call_weight, k.call_memory_low, "max".to_string()),
             Class::Top => (k.top_weight, k.top_memory_low, "max".to_string()),
             Class::Perceptible => (100, 0, "max".to_string()),
             Class::Hidden => (k.hidden_weight, 0, k.hidden_clamp.to_string()),
@@ -164,15 +205,24 @@ impl Daemon {
         cg::write(p, "cpu.weight", weight);
         cg::write(p, "memory.low", low << 20);
         cg::write(p, "cpu.uclamp.max", max);
-        cg::write(p, "cpu.uclamp.min", if c == Class::Top { self.engine.help.top } else { 0 });
-        cg::oom_hint(p, c == Class::Top);
+        cg::write(p, "cpu.uclamp.min", self.floor(c));
+        cg::oom_hint(p, matches!(c, Class::Call | Class::Top));
+    }
+
+    /// The lowest speed for an application, in percent.
+    fn floor(&self, c: Class) -> u64 {
+        match c {
+            Class::Call => self.cfg.call_clamp.max(self.engine.help.top),
+            Class::Top => self.engine.help.top,
+            _ => 0,
+        }
     }
 
     /// Puts what the engine wants into force.
     fn apply_help(&mut self) {
         if self.engine.apply() {
-            for (p, _) in self.applied.iter().filter(|(_, a)| a.class == Class::Top) {
-                cg::write(p, "cpu.uclamp.min", self.engine.help.top)
+            for (p, a) in self.applied.iter().filter(|(_, a)| matches!(a.class, Class::Call | Class::Top)) {
+                cg::write(p, "cpu.uclamp.min", self.floor(a.class))
             }
         }
     }
@@ -269,6 +319,17 @@ impl Daemon {
             }
         }
         next.extend(self.tabs(now));
+        if self.call.on {
+            if self.call.hold() {
+                if let Some(s) = &self.engine.shell {
+                    cg::write(s, "cpu.weight", self.shell_share());
+                }
+                for (p, _) in self.applied.iter().filter(|(_, a)| a.class == Class::Call) {
+                    self.apply(p, Class::Call);
+                }
+            }
+            next.push(now + Duration::from_secs(3));
+        }
         if self.stale {
             return Some(Duration::ZERO);
         }
@@ -308,7 +369,7 @@ fn main() {
     let control = ctl::listen();
     let engine = engine::Engine::new(Config::load(), arg == "-v");
     let mut d = Daemon {
-        cfg, engine, groups: vec![], applied: HashMap::new(), known: HashSet::new(), sounding: vec![], faded: vec![], faded_until: None, seen: HashSet::new(), starting: HashMap::new(), stale: true, verbose: arg == "-v", tabs: Default::default(),
+        cfg, engine, groups: vec![], applied: HashMap::new(), known: HashSet::new(), sounding: vec![], faded: vec![], faded_until: None, seen: HashSet::new(), starting: HashMap::new(), stale: true, verbose: arg == "-v", tabs: Default::default(), callers: vec![], call: Default::default(),
     };
     cg::enable_cpu(d.cfg.uid);
     d.known = apps::leaves(d.cfg.uid).into_iter().collect();
@@ -350,6 +411,10 @@ fn main() {
                 d.classify(w.windows());
             }
         } else {
+            // No desktop, so no windows. A call goes on as it is, and still has to end.
+            if d.stale && d.callers.is_empty() && d.sounding.is_empty() {
+                d.surround(&HashSet::new())
+            }
             d.stale = false;
         }
         let mut timeout = d.timers();
@@ -358,6 +423,9 @@ fn main() {
             timeout = Some(timeout.map_or(r, |t| t.min(r)));
         }
         let mut fds = vec![sig.as_raw_fd(), ino.fd(), audio_fd.as_raw_fd(), touch.as_ref().map_or(-1, |t| t.fd()), wl.as_ref().map_or(-1, |w| w.fd()), control.as_ref().map_or(-1, |c| c.as_raw_fd())];
+        let callers = fds.len();
+        fds.extend(d.callers.iter().map(|c| c.fd()));
+        let activity = fds.len();
         fds.extend(d.engine.activity.fds());
         let ready = sys::poll(&fds, timeout);
         if ready[0] {
@@ -403,13 +471,25 @@ fn main() {
                 }
             }
         }
-        if ready[5] && let Some((line, mut s)) = control.as_ref().and_then(|c| ctl::accept(c, d.cfg.uid)) {
-            let _ = std::io::Write::write_all(&mut s, d.engine.request(&line).as_bytes());
+        // Before new ones come in, because the numbers in `ready` belong to the list as it was.
+        if ready[callers..activity].iter().any(|r| *r) {
+            d.callers.retain(|c| c.alive());
+            d.stale = true;
         }
-        if ready[6..].iter().any(|r| *r) {
+        if ready[5] && let Some((line, mut s, pid)) = control.as_ref().and_then(|c| ctl::accept(c, d.cfg.uid)) {
+            if line == "call" && d.callers.len() < 16 {
+                let _ = std::io::Write::write_all(&mut s, b"ok\n");
+                d.callers.push(call::Caller::new(pid, s));
+                d.stale = true;
+            } else {
+                let _ = std::io::Write::write_all(&mut s, d.engine.request(&line).as_bytes());
+            }
+        }
+        if ready[activity..].iter().any(|r| *r) {
             d.engine.active()
         }
     }
+    d.call.end();
     cg::reset(d.cfg.uid);
 }
 

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Voice typing microphone
+Comment=Change between the headset's and the tablet's microphone for voice typing
+Exec=/usr/local/bin/tablet-dictate microphone switch
+Icon=audio-input-microphone
+Categories=Utility;Accessibility;

@@ -1,0 +1,35 @@
+# Runs from the first press of the key until nobody has dictated for some minutes. Nothing here changes anything for others,
+# so all is as before when it ends.
+[Unit]
+Description=Voice typing
+Requires=tablet-dictate.socket
+After=pipewire.service
+
+[Service]
+ExecStart=/usr/local/bin/tablet-dictate serve
+# After a crash it goes on with the sound and the text in the runtime folder
+Restart=on-failure
+RestartSec=100ms
+
+# foregroundd gives 1000 to the desktop and the keyboard, 800 to the application in front, 100 or less to the others
+CPUWeight=900
+# Only pw-record runs with a real-time priority, 10. PipeWire itself has 88. The kernel ends it if it keeps a core for
+# 0.5 s without a pause, so it cannot lock up the tablet.
+LimitRTPRIO=10
+LimitRTTIME=500000
+LimitNICE=31
+
+# Applications have 200 and more, and less than this service itself has is not allowed for a user's service
+OOMScoreAdjust=100
+# When memory ends it is the large process with the model. The service starts it again and goes on.
+OOMPolicy=continue
+ManagedOOMPreference=avoid
+MemoryLow=350M
+MemoryMax=900M
+
+# What it hears stays here
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+LimitCORE=0
+UMask=0077

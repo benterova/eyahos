@@ -77,7 +77,9 @@ install -m755 bin/foregroundd foreground/foregroundd; bash foreground/install.sh
 bash "$PWD/boot/install.sh"
 printf 'hwdec=v4l2m2m-copy,auto-safe\nvo=gpu\nprofile=fast\nsave-position-on-quit=yes\nframedrop=decoder\n' | install -Dm644 /dev/stdin /etc/mpv/mpv.conf
 printf 'MOZ_ENABLE_WAYLAND=1\nMOZ_USE_XINPUT2=1\n' | install -Dm644 /dev/stdin /etc/environment.d/60-tablet.conf
-install -Dm755 voice-typing/tablet-dictate -t /usr/local/bin
+install -Dm644 "$X/media/pause-at-lock.lua" -t /etc/mpv/scripts
+install -Dm755 bin/tablet-dictate -t /usr/local/bin; install -Dm644 voice-typing/*.desktop -t /usr/share/applications
+install -Dm644 voice-typing/tablet-dictate.{socket,service} -t /etc/systemd/user; systemctl --global enable tablet-dictate.socket
 flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 mkdir -p /etc/dconf/profile; printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user
 

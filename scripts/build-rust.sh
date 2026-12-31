@@ -25,7 +25,8 @@ own() { build "$1" "$REPO/$2" 1.95 "${3:--}" "$(cd "$REPO/$2" && find . -name ta
 [ $# -gt 0 ] || die "usage: build-rust.sh <name or group>..."
 for want; do
   case $want in
-    own) for p in tablet-home tablet-shade tablet-call tablet-tailscale audiobooks foregroundd warmstart; do "$0" $p; done; continue ;;
+    own) for p in tablet-home tablet-shade tablet-call tablet-tailscale audiobooks foregroundd warmstart tablet-dictate; do "$0" $p; done; continue ;;
+    tablet-dictate) own tablet-dictate services/tablet-dictate; continue ;;
     tablet-*|audiobooks) own "$want" "apps/$want"; continue ;;
     foregroundd) own foregroundd services/foregroundd "--bin foregroundd"; continue ;;
     warmstart) own warmstart services/warmstart; continue ;;

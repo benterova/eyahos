@@ -9,7 +9,7 @@
 
 It never touches voltages, charging or the kernel's thermal limits, and it puts every value back when it stops.
 
-**State: version 0.3.2 runs on one tablet since December 2026.** The measurements below were made with earlier versions on kernel 7.3.8 and were not repeated since. See "Not verified".
+**State: version 0.4.2 runs on one tablet since 26 December 2026.** The measurements below were made with earlier versions on kernel 7.3.8 and were not repeated since. See "Not verified".
 
 | Who | CPU share | Speed | Memory |
 |---|---|---|---|
@@ -20,6 +20,21 @@ It never touches voltages, charging or the kernel's thermal limits, and it puts 
 
 While the screen is touched, the cores also may not go into their deepest sleep. Hidden applications keep running, so messages
 arrive. All values can be changed in `/etc/foreground.conf`.
+
+## While a call lasts (new in 0.4)
+
+An application in a call comes before all others, wherever its window is, also behind the lock screen. `src/call.rs`.
+
+- **Who is in a call:** a program that opens `/run/foregroundd/control`, sends the line `call` and keeps the connection (ZapFast does), or one
+  that records and plays at the same time (browsers, other messengers). Recording alone, such as a voice message, does not count.
+- **What it gets:** a share of 3000, at least 30 % speed, 400 MB kept out of the swap. It is the last one to be ended when memory runs out,
+  together with the sound server. It is never slowed down, compressed or frozen.
+- **Around it:** the desktop and the user's programs come before system services such as an update (500 to 100), but the
+  programs do not come nearer to the desktop, so touching stays as quick. The kernel thread that takes packets from the
+  radio runs at -15, and the tablet does not go to sleep. The screen still goes off and locks as usual.
+- **The end:** the kernel closes the connection when the program ends in any way, so a crash ends the call here too. Every value from before
+  is noted in `/run/foregroundd/call` before it is changed and is put back, also by `foregroundd --reset` after a crash of this service.
+- `foregroundctl status` shows `call:` with the application. `call = 0` in the settings turns it off.
 
 ## Why videos stuttered at 90 Hz
 

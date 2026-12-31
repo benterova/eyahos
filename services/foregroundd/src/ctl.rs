@@ -48,8 +48,8 @@ pub fn listen() -> Option<UnixListener> {
     Some(l)
 }
 
-/// The next request and the connection for the answer.
-pub fn accept(l: &UnixListener, uid: u32) -> Option<(String, UnixStream)> {
+/// The next request, the connection for the answer, and the process that asks.
+pub fn accept(l: &UnixListener, uid: u32) -> Option<(String, UnixStream, u32)> {
     let (mut s, _) = l.accept().ok()?;
     let mut c: libc::ucred = unsafe { std::mem::zeroed() };
     let mut n = size_of::<libc::ucred>() as u32;
@@ -63,7 +63,7 @@ pub fn accept(l: &UnixListener, uid: u32) -> Option<(String, UnixStream)> {
     s.set_write_timeout(Some(Duration::from_millis(100))).ok()?;
     let mut b = [0u8; 64];
     let k = s.read(&mut b).ok()?;
-    Some((String::from_utf8_lossy(&b[..k]).trim().to_string(), s))
+    Some((String::from_utf8_lossy(&b[..k]).trim().to_string(), s, c.pid as u32))
 }
 
 pub fn client(args: &[String]) {

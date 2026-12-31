@@ -121,6 +121,7 @@ pub fn reset(uid: u32) {
     idle_governor("menu");
     crate::screen::restore(uid);
     crate::memory::reset();
+    crate::call::reset();
     let app = apps::app_slice(uid);
     let sessions = app.ancestors().nth(2).map(apps::children).unwrap_or_default();
     let leaves = apps::children(&app).into_iter().chain(apps::leaves(uid)).chain([apps::session_slice(uid)]).chain(sessions.into_iter().filter(|p| p.extension().is_some_and(|e| e == "scope")));

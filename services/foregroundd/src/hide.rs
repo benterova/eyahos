@@ -45,7 +45,7 @@ impl Clock {
                 }
             }
             Class::Perceptible => self.glimpse = self.since.map(|_| now),
-            Class::Top => {
+            Class::Call | Class::Top => {
                 if let Some(d) = self.done {
                     let soon = now.saturating_duration_since(d) < SOON;
                     self.patience = if soon { (self.patience * 2).min(PATIENCE) } else { 1 }

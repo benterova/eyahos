@@ -60,7 +60,7 @@ Details: [docs/STATUS.md](docs/STATUS.md).
 | Folder | What it is |
 |---|---|
 | `apps/` | Home screen, pull-down panel, call button, Tailscale switch, audiobook player |
-| `services/` | `foregroundd` gives the app in front priority; `warmstart` loads apps ahead of time |
+| `services/` | `foregroundd` gives the app in front priority; `warmstart` loads apps ahead of time; `tablet-dictate` is voice typing |
 | `system/` | Settings and small scripts for this tablet: sleep, sound, sensors, cover, memory, firewall |
 | `drivers/vaapi/` | Hardware video for Brave |
 | `branding/` | Boot animation, logo, wallpaper |

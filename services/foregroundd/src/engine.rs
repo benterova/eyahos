@@ -71,6 +71,9 @@ pub struct Engine {
     run: Option<Run>,
     pub front: String,
     pub front_sound: bool,
+    /// Applications in a call, for the status, and whether that alone keeps the cores from deep sleep.
+    pub calls: Vec<String>,
+    pub call_wake: bool,
     pub screen: Option<(i32, i32, f64)>,
     pub display: String,
     slowed: bool,
@@ -107,7 +110,7 @@ impl Engine {
         Engine {
             mode: Mode::parse(&store.read("mode")).unwrap_or_default(), store, activity: sense::Activity::none(), pictures: if cfg.adapt { sense::Pictures::open() } else { None },
             warmth: sense::Warmth::open(), battery: sense::Battery::read(), battery_at: None, warm_at: None, degrees: f64::NAN, hot: 0, touching: false, boost_until: None, fixed_until: None,
-            glide: None, busy_at: None, run: None, front: "desktop".into(), front_sound: false, screen: None, display: String::new(), slowed: false, help: Help::default(), qos: None, verbose,
+            glide: None, busy_at: None, run: None, front: "desktop".into(), front_sound: false, calls: vec![], call_wake: false, screen: None, display: String::new(), slowed: false, help: Help::default(), qos: None, verbose,
             shell: None, helpers: vec![], cfg,
         }
     }
@@ -158,6 +161,11 @@ impl Engine {
     }
 
     fn wanted(&self) -> Help {
+        let h = self.wanted_by_pictures();
+        Help { wake: h.wake || self.call_wake, ..h }
+    }
+
+    fn wanted_by_pictures(&self) -> Help {
         let c = self.caps();
         let fast = self.mode == Mode::Performance;
         if self.boosted() {
@@ -434,6 +442,9 @@ impl Engine {
         let mut s = format!("mode: {}{}\n", self.mode.name(), if self.saver() && self.mode != Mode::Saver { " (saving, the battery is low)" } else { "" });
         s += &format!("state: {}\n", if self.boosted() { "boost" } else if self.run.is_some() { "animation" } else { "rest" });
         s += &format!("application: {}\n", crate::store::clean(&self.front));
+        if !self.calls.is_empty() {
+            s += &format!("call: {}\n", self.calls.join(", "))
+        }
         if let Some(r) = &self.run {
             s += &format!("pictures: {:.1} per second, expected {:.0}, more help {} times, less {} times\n", r.rate, r.flow.target.unwrap_or(0.0), r.flow.raises, r.flow.lowers)
         }

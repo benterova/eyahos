@@ -1,0 +1,21 @@
+# Checks that the apps in components.tsv still build. Started by hand; the results are not published.
+name: apps
+on: workflow_dispatch
+permissions: { contents: read, packages: read }
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [youtfast, zapfast, spotifast, teams]
+    steps:
+      - uses: actions/checkout@v7
+      - id: image
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-build:$(sha256sum container/Dockerfile | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/tools
+        with: { image: "${{ steps.image.outputs.image }}", token: "${{ github.token }}" }
+      - run: scripts/build-rust.sh "${{ matrix.app }}"
+      - if: failure()
+        run: tail -n 60 work/logs/*.log

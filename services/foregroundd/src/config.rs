@@ -36,6 +36,14 @@ pub struct Config {
     pub reclaim_graphics: bool,
     /// Seconds after which a browser tab in the background is compressed, also below `reclaim_below`. 0 turns it off.
     pub tabs_after: u64,
+    /// Moves an application ahead of all others while it is in a call: its share of the processor, the floor for its speed in percent,
+    /// and the memory in MB that is swapped out only when nothing else is left.
+    pub call: bool,
+    pub call_weight: u64,
+    pub call_clamp: u64,
+    pub call_memory_low: u64,
+    /// Limits the wake-up time of the cores during a call too, as `boost_wake_latency` does while boosted.
+    pub call_wake: bool,
     /// Names of applications that are stopped while hidden. They receive no messages then.
     pub freeze: Vec<String>,
 }
@@ -45,7 +53,7 @@ impl Config {
         let mut c = Config {
             uid: 1000, shell_weight: 1000, top_weight: 800, hidden_weight: 10, hidden_clamp: 40, base_shell: 0, boost_shell: 30, boost_top: 60,
             boost_touch_ms: 800, boost_start_ms: 3000, boost_wake_latency: 100, boost_gpu_mhz: 0, idle_governor: "teo".into(), adapt: true, video_refresh: 0, saver_below: 15, shell_memory_low: 200, top_memory_low: 800,
-            reclaim_after: 0, reclaim_percent: 50, reclaim_below: 900, reclaim_graphics: false, tabs_after: 60, freeze: vec![],
+            reclaim_after: 0, reclaim_percent: 50, reclaim_below: 900, reclaim_graphics: false, tabs_after: 60, call: true, call_weight: 3000, call_clamp: 30, call_memory_low: 400, call_wake: false, freeze: vec![],
         };
         let text = std::fs::read_to_string(std::env::var("FOREGROUND_CONF").as_deref().unwrap_or("/etc/foreground.conf")).unwrap_or_default();
         for l in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
@@ -89,6 +97,11 @@ impl Config {
                 "reclaim_below" => c.reclaim_below = n,
                 "reclaim_graphics" => c.reclaim_graphics = n != 0,
                 "tabs_after" => c.tabs_after = n,
+                "call" => c.call = n != 0,
+                "call_weight" => c.call_weight = n.clamp(1, 10000),
+                "call_clamp" => c.call_clamp = pct,
+                "call_memory_low" => c.call_memory_low = n,
+                "call_wake" => c.call_wake = n != 0,
                 _ => eprintln!("unknown setting: {k}"),
             }
         }

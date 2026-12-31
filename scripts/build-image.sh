@@ -41,12 +41,12 @@ say "eyahOS, log in $WORK/logs/configure.log"
 [ ! -e "$T" ] || ns rm -rf "$T"
 rm -rf "$S"; mkdir -p "$S/bin" "$S/debs"; chmod 700 "$S"
 P="$WORK/src/gta9pwifi-linux"; [ -d "$P/desktop" ] || "$REPO/scripts/fetch.sh" gta9pwifi-linux
-mkdir "$S/port"; cp -r "$P"/{desktop,scripts,boot} "$S/port/"; cp -r "$REPO/system" "$REPO/image" "$REPO/voice-typing" "$S/"
-mkdir "$S/drivers"; cp -r "$REPO/drivers/vaapi" "$S/drivers/"; cp -r "$REPO/branding/logo" "$S/logo"; cp -r "$REPO/services/foregroundd" "$S/foreground"; rm -rf "$S/foreground/target"
+mkdir "$S/port"; cp -r "$P"/{desktop,scripts,boot} "$S/port/"; cp -r "$REPO/system" "$REPO/image" "$S/"
+mkdir "$S/drivers"; cp -r "$REPO/drivers/vaapi" "$S/drivers/"; cp -r "$REPO/branding/logo" "$S/logo"; cp -r "$REPO/services/foregroundd" "$S/foreground"; rm -rf "$S/foreground/target"; cp -r "$REPO/services/tablet-dictate/system" "$S/voice-typing"
 cp -r "$REPO/branding/boot" "$S/boot"; mkdir -p "$S/boot/out"; cp "$OUT"/native/eyahos-splash "$OUT"/native/eyahos_panic.ko "$S/boot/out/"
 cp -r --reflink=auto "$OUT/kernel/modules/lib/modules" "$S/modules"; cp -r "$FW/firmware" "$FW/sensors" "$S/"
 cp "$OUT"/debs/*.deb "$S/debs/"; rm -f "$S"/debs/eyahos-*; cp "$OUT"/debs/eyahos-{desktop,audiobooks}_"$V"_arm64.deb "$S/debs/"
-cp "$OUT"/native/{tab-cover,venus_drv_video.so,foregroundd,warmstart} "$S/bin/"
+cp "$OUT"/native/{tab-cover,venus_drv_video.so,foregroundd,warmstart,tablet-dictate} "$S/bin/"
 printf 'TABLET_USER=%q\nTABLET_NAME=%q\nTIMEZONE=%q\nLOCALE=%q\nEXTRAS=%q\n' "$TABLET_USER" "$TABLET_NAME" "$TIMEZONE" "$LOCALE" "$EXTRAS" > "$S/settings"
 printf %s "$TABLET_PIN" > "$S/pin"; if [ -n "${SSH_KEY:-}" ]; then cp "$SSH_KEY" "$S/key.pub"; else : > "$S/key.pub"; fi
 # shellcheck disable=SC2016

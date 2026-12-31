@@ -2,21 +2,21 @@
 # A semicolon in the cargo arguments starts another cargo command. cosmic-files needs that: built together with its
 # applet, it gets the applet's feature desktop-applet and shows a second tab, "Desktop".
 # name	repository	commit	group	Rust	cargo arguments	upstream project
-cosmic-comp	https://github.com/benterova/cosmic-comp	d13806971a8989085fc95af511d0dbec6b242018	desktop	1.95	-	https://github.com/pop-os/cosmic-comp
+cosmic-comp	https://github.com/benterova/cosmic-comp	b2fc0877019000ca17242d7e834b397f24e79189	desktop	1.95	-	https://github.com/pop-os/cosmic-comp
 cosmic-session	https://github.com/benterova/cosmic-session	9be22c0846e09f850dd354037f44979da1e221f8	desktop	1.95	-	https://github.com/pop-os/cosmic-session
-cosmic-settings-daemon	https://github.com/benterova/cosmic-settings-daemon	ec56fa308214a8a3eff2d8b5bd3debfe9371e4a6	desktop	1.95	-	https://github.com/pop-os/cosmic-settings-daemon
+cosmic-settings-daemon	https://github.com/benterova/cosmic-settings-daemon	96bbfdc6b9e7208a56712ac79adb8c84da86afcc	desktop	1.95	-	https://github.com/pop-os/cosmic-settings-daemon
 cosmic-panel	https://github.com/benterova/cosmic-panel	acc239f2ce7b881926a9ab8d3d469ceb1c865be8	desktop	1.95	-	https://github.com/pop-os/cosmic-panel
-cosmic-applets	https://github.com/benterova/cosmic-applets	ee1bf6d418ecf40f63c4f49c121e92c5baf60342	desktop	1.95	-	https://github.com/pop-os/cosmic-applets
+cosmic-applets	https://github.com/benterova/cosmic-applets	4ec4414916409c655ae4e4d668de1d77b436a7e4	desktop	1.95	-	https://github.com/pop-os/cosmic-applets
 cosmic-applibrary	https://github.com/benterova/cosmic-applibrary	19dde66b884cd4ae7c6544ad2201fd5b15e8ee12	desktop	1.95	-	https://github.com/pop-os/cosmic-app-library
-cosmic-osk	https://github.com/benterova/cosmic-osk	9915e4b301d59009036d45544bf2598d3ae80609	desktop	1.95	-	https://github.com/pop-os/cosmic-osk
-cosmic-osd	https://github.com/benterova/cosmic-osd	78cc43da796d6bfdc3966824725a41392706dd89	desktop	1.95	-	https://github.com/pop-os/cosmic-osd
+cosmic-osk	https://github.com/benterova/cosmic-osk	120385c4b974f6126825995e1cab2bde28306eff	desktop	1.95	-	https://github.com/pop-os/cosmic-osk
+cosmic-osd	https://github.com/benterova/cosmic-osd	d92d72f53133187749cd6cb3712ad975f7f9823f	desktop	1.95	-	https://github.com/pop-os/cosmic-osd
 cosmic-workspaces-epoch	https://github.com/benterova/cosmic-workspaces-epoch	39f158aa70d3ac6bb37605cafdb7e8af3ca1f9b9	desktop	1.95	-	https://github.com/pop-os/cosmic-workspaces-epoch
-cosmic-greeter	https://github.com/benterova/cosmic-greeter	94dfffcfdbe8b5c7188410f691f8a18fae3f84a6	desktop	1.95	--all	https://github.com/pop-os/cosmic-greeter
+cosmic-greeter	https://github.com/benterova/cosmic-greeter	de387fadbeff2c8cffaa524f664702736134e73d	desktop	1.95	--all	https://github.com/pop-os/cosmic-greeter
 cosmic-idle	https://github.com/benterova/cosmic-idle	ca2c3e273ce8acc2256313bc98213e6d88091738	desktop	1.95	-	https://github.com/pop-os/cosmic-idle
 xdg-desktop-portal-cosmic	https://github.com/benterova/xdg-desktop-portal-cosmic	0c96b76c773d3dbbec97254f214d85fbea36eae9	desktop	1.95	-	https://github.com/pop-os/xdg-desktop-portal-cosmic
 cosmic-screenshot	https://github.com/benterova/cosmic-screenshot	efc9266c764ad259fbb212ca1ef659c544ab2526	desktop	1.95	-	https://github.com/pop-os/cosmic-screenshot
-cosmic-settings	https://github.com/benterova/cosmic-settings	bc9454919fe04a42310710572be7b625d5a6f5b9	desktop	1.95	-	https://github.com/pop-os/cosmic-settings
-cosmic-files	https://github.com/benterova/cosmic-files	79052111ab743d8540434f95250f9638aa7cf405	desktop	1.95	--package cosmic-files; --package cosmic-files-applet; --package cosmic-files-thumbnailer	https://github.com/pop-os/cosmic-files
+cosmic-settings	https://github.com/benterova/cosmic-settings	925e59b3a15c501c785df5ce7c377d3392d57583	desktop	1.95	-	https://github.com/pop-os/cosmic-settings
+cosmic-files	https://github.com/benterova/cosmic-files	b94a939220ef768377b8ffb3577513329c839f5f	desktop	1.95	--package cosmic-files; --package cosmic-files-applet; --package cosmic-files-thumbnailer	https://github.com/pop-os/cosmic-files
 cosmic-term	https://github.com/benterova/cosmic-term	8776065badbbe0fbb8089cd06b4168f12b0792b3	desktop	1.95	-	https://github.com/pop-os/cosmic-term
 cosmic-edit	https://github.com/benterova/cosmic-edit	94e8e8f2959eab9d2e3cf2a0202bdcd34165e645	desktop	1.95	-	https://github.com/pop-os/cosmic-edit
 cosmic-store	https://github.com/benterova/cosmic-store	50c4dc2b74b717a1440af31308d0e450477e808b	desktop	1.95	-	https://github.com/pop-os/cosmic-store
@@ -24,13 +24,13 @@ cosmic-player	https://github.com/benterova/cosmic-player	6c5754962cbfc55ab77de97
 cosmic-viewer	https://github.com/benterova/cosmic-viewer	724b5cc44152c2912d8d7162ae677328eb9c062e	desktop	1.95	-	https://github.com/pop-os/cosmic-viewer
 cosmic-monitor	https://github.com/benterova/cosmic-monitor	66f7a9a1b9992bd1717721242af5b7111a78c69e	desktop	1.95	--no-default-features --features dbus-config,wayland,wgpu	https://github.com/pop-os/cosmic-monitor
 cosmic-launcher	https://github.com/pop-os/cosmic-launcher	dc4be6132f74bab898e855372243576a270ac80d	desktop	1.95	-	https://github.com/pop-os/cosmic-launcher
-cosmic-notifications	https://github.com/benterova/cosmic-notifications	afc0cbed3acb5c33d7597b7975106459dd4cb9ad	desktop	1.95	-	https://github.com/pop-os/cosmic-notifications
+cosmic-notifications	https://github.com/benterova/cosmic-notifications	8aea1a4a86486eee1a49d24625b2f57a8676c887	desktop	1.95	-	https://github.com/pop-os/cosmic-notifications
 cosmic-bg	https://github.com/benterova/cosmic-bg	d6013170f6392b5a31d4816f9d4187b04bae238a	desktop	1.95	-	https://github.com/pop-os/cosmic-bg
 cosmic-randr	https://github.com/pop-os/cosmic-randr	51d8089a5d3c32470a54621ede580e499cd1e93e	desktop	1.95	-	https://github.com/pop-os/cosmic-randr
 pop-launcher	https://github.com/pop-os/launcher	4111617b7345134abe67332a7baa5ef12538f412	desktop	1.95	-p pop-launcher-bin	https://github.com/pop-os/launcher
 cosmic-icons	https://github.com/pop-os/cosmic-icons	f1a282a0822aed1f0083dd2ab2e6c65bd5b401eb	data	-	-	https://github.com/pop-os/cosmic-icons
-youtfast	https://github.com/benterova/youtfast	341d32f1c610aa687b131443e0831282b329033e	apps	1.98	-p youtfast	https://github.com/bcosta19/youtfast
-zapfast	https://github.com/benterova/zapfast	15fee63c18dd87ece5e5d40bfb2315f18354ae21	apps	1.98	--bin zapfast	https://github.com/crmne/zapfast
-spotifast	https://github.com/benterova/spotifast	8d8a05bb3fa5d90b8951c6e6a38ae2750ffbbf0b	apps	1.98	-	https://github.com/crmne/spotifast
-teams	https://github.com/benterova/teams-linux-rs	9a0916d2f82c8f7a7e18d12da59e5494a3918cf5	apps	1.98	-	https://github.com/gutopardini/teams-linux-rs
+youtfast	https://github.com/benterova/youtfast	9650743138ef02fe0b01bb935663360d4c8357e9	apps	1.98	-p youtfast	https://github.com/bcosta19/youtfast
+zapfast	https://github.com/benterova/zapfast	8949d6fe7f32eb4916c4e4bb97c6d3118f6d749e	apps	1.98	--bin zapfast	https://github.com/crmne/zapfast
+spotifast	https://github.com/benterova/spotifast	d87ea08f6a443d3a846e5e4935c8026635187b73	apps	1.98	-	https://github.com/crmne/spotifast
+teams	https://github.com/benterova/teams-linux-rs	45b60fb85a772756835c2e55a9c4ed5cc8f5f84e	apps	1.98	-	https://github.com/gutopardini/teams-linux-rs
 gta9pwifi-linux	https://github.com/benterova/gta9pwifi-linux	037a78516b6832b82c5d190da0f5c80762e84340	kernel	-	-	https://github.com/AIharthi/gta9pwifi-linux
