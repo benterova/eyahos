@@ -61,7 +61,7 @@ install -Dm755 "$X/deepsleep/tab-deepsleep" -t /usr/lib/systemd/system-sleep; mk
 install -Dm755 "$X/sleep/tab-battery-log" -t /usr/lib/systemd/system-sleep; echo qcom_stats > /etc/modules-load.d/tab-qcom-stats.conf
 cp -r --no-preserve=ownership "$X/speed/etc/." /etc/; install -Dm755 bin/warmstart -t /usr/local/libexec
 cp -r --no-preserve=ownership "$X/gpuclk/etc/." /etc/; install -Dm755 "$X/gpuclk/usr/local/libexec/tab-gpuclk" -t /usr/local/libexec
-install -Dm644 "$X/charge-guard/tab-charge-guard.service" -t /etc/systemd/system
+install -Dm644 "$X/charge-guard/tab-charge-guard.service" -t /etc/systemd/system; install -Dm755 "$X/charge-guard/tab-fastcharge" -t /usr/local/bin
 
 step "Bluetooth, Wi-Fi, cover, sensors"
 install -Dm755 "$X/bluetooth/tab-bt-address" -t /usr/local/sbin; install -Dm644 "$X/bluetooth/tab-bt-address.service" -t /etc/systemd/system

@@ -8,8 +8,9 @@ ConditionPathExists=!/sys/bus/i2c/drivers/cx25890h-charger/0-006a
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# The charger is not in the device tree, so it is added by hand. The driver cannot raise any limit; it only stops charging.
-ExecStart=/bin/sh -c 'modprobe cw2217_battery; modprobe cx25890h_charger guard=1 && echo cx25890h 0x6a > /sys/bus/i2c/devices/i2c-0/new_device && test -e /sys/bus/i2c/drivers/cx25890h-charger/0-006a'
+# The charger is not in the device tree, so it is added by hand. The driver cannot raise the voltage limit of the battery.
+# It asks chargers for 9 V only after "tab-fastcharge on".
+ExecStart=/bin/sh -c 'modprobe cw2217_battery; f=0; [ ! -e /etc/tab-fastcharge.on ] || f=1; modprobe cx25890h_charger guard=1 fast=$$f && echo cx25890h 0x6a > /sys/bus/i2c/devices/i2c-0/new_device && test -e /sys/bus/i2c/drivers/cx25890h-charger/0-006a'
 
 [Install]
 WantedBy=sysinit.target

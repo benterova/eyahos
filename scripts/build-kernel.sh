@@ -4,8 +4,15 @@
 "$REPO/scripts/fetch.sh" gta9pwifi-linux
 P="$WORK/src/gta9pwifi-linux"; K="$OUT/kernel"; B="$OUT/boot"; W="$WORK/boot"; mkdir -p "$K" "$B" "$W/splash" "$WORK/kernel" "$WORK/ccache"
 if [ "${1:-}" != --images-only ]; then
+  # The charger driver is partly Rust and compiles the core library for itself. The container's compiler comes without that source.
+  R=rust-src-1.95.0; RC="$WORK/$R/rust-src/lib/rustlib/src/rust/library/core/src/lib.rs"
+  if [ ! -f "$RC" ]; then
+    curl -fsSL --retry 4 -o "$WORK/$R.tar.xz" "https://static.rust-lang.org/dist/$R.tar.xz"
+    echo "67b09138c8db96afc4bbfc69ea771ac9a091fd777698acb43f6dfd9fb7dea363  $WORK/$R.tar.xz" | sha256sum -c --quiet || die "$R.tar.xz is not the expected file"
+    tar xJf "$WORK/$R.tar.xz" -C "$WORK"; rm "$WORK/$R.tar.xz"
+  fi
   say "kernel, log in $WORK/logs/kernel.log"
-  box -e SCCACHE_DIR="$WORK/sccache" -e SCCACHE_CACHE_SIZE=10G -e SCCACHE_SERVER_UDS=/tmp/sccache.sock -e KBUILD_BUILD_USER=eyahos -e KBUILD_BUILD_HOST=eyahos \
+  box -e SCCACHE_DIR="$WORK/sccache" -e SCCACHE_CACHE_SIZE=10G -e SCCACHE_SERVER_UDS=/tmp/sccache.sock -e KBUILD_BUILD_USER=eyahos -e KBUILD_BUILD_HOST=eyahos -e RUSTUP_TOOLCHAIN=1.95 -e FC_CORE="$RC" \
     -- "$P/scripts/build-kernel.sh" --lto --work "$WORK/kernel" --out "$K" -j "$JOBS" > "$WORK/logs/kernel.log" 2>&1 || { tail -30 "$WORK/logs/kernel.log"; die "the kernel did not build"; }
 fi
 say "boot picture"

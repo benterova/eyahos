@@ -1,0 +1,14 @@
+#!/bin/sh
+# Fast charging at 9 V: tab-fastcharge on | off | status. Off until switched on. The choice also holds after a restart.
+P=/sys/module/cx25890h_charger/parameters/fast; O=/etc/tab-fastcharge.on
+case ${1:-status} in
+on|off)
+    [ "$(id -u)" = 0 ] || exec sudo "$(readlink -f "$0")" "$1"
+    if [ "$1" = on ]; then touch "$O"; v=1; else rm -f "$O"; v=0; fi
+    [ ! -e "$P" ] || echo $v > "$P" ;;
+status) ;;
+*) echo "tab-fastcharge on | off | status"; exit 1 ;;
+esac
+if [ -e "$O" ]; then echo "Fast charging is switched on."; else echo "Fast charging is switched off."; fi
+[ -e "$P" ] || echo "The driver for it is not loaded."
+cat /sys/bus/i2c/devices/0-006a/fast_status 2>/dev/null || true

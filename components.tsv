@@ -33,4 +33,4 @@ youtfast	https://github.com/benterova/youtfast	9650743138ef02fe0b01bb935663360d4
 zapfast	https://github.com/benterova/zapfast	8949d6fe7f32eb4916c4e4bb97c6d3118f6d749e	apps	1.98	--bin zapfast	https://github.com/crmne/zapfast
 spotifast	https://github.com/benterova/spotifast	d87ea08f6a443d3a846e5e4935c8026635187b73	apps	1.98	-	https://github.com/crmne/spotifast
 teams	https://github.com/benterova/teams-linux-rs	45b60fb85a772756835c2e55a9c4ed5cc8f5f84e	apps	1.98	-	https://github.com/gutopardini/teams-linux-rs
-gta9pwifi-linux	https://github.com/benterova/gta9pwifi-linux	037a78516b6832b82c5d190da0f5c80762e84340	kernel	-	-	https://github.com/AIharthi/gta9pwifi-linux
+gta9pwifi-linux	https://github.com/benterova/gta9pwifi-linux	9423e1d881d0bb2ef5207383a0e0e6ac50ac82d1	kernel	-	-	https://github.com/AIharthi/gta9pwifi-linux
